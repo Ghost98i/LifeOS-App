@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ResponsiveContainer,
-  AreaChart,
-  Area,
   LineChart,
   Line,
   XAxis,
@@ -28,6 +26,7 @@ import { ActiveWorkoutView } from './ActiveWorkoutView';
 import { GymPlateCalculator } from './GymPlateCalculator';
 import { PersonalRecordsCard } from './PersonalRecordsCard';
 import { BodyCompositionCard } from './BodyCompositionCard';
+import { BodyWeightHistoryChart } from './BodyWeightHistoryChart';
 import { WorkoutSummaryModal } from './WorkoutSummaryModal';
 import { ExerciseHistoryModal } from './ExerciseHistoryModal';
 import { PageHeader } from './PageHeader';
@@ -35,7 +34,7 @@ import { AppIcon } from './AppIcon';
 import { CompletionCheck } from './ui/CompletionCheck';
 import { GymExerciseArtwork } from './visual/GymExerciseArtwork';
 import { GymIcon } from './visual/GymIcon';
-import { PrivacyAmount, usePrivacyMode } from './PrivacyAmount';
+import { usePrivacyMode } from './PrivacyAmount';
 import { cryptoSession } from '../lib/cryptoCore';
 import { fetchGymHistoryChunk, GYM_CHUNK_SIZE } from '../lib/cloudSync';
 import {
@@ -58,8 +57,8 @@ import type { ExerciseMetricTarget } from '../lib/gymMetrics';
 import {
   weightVariation,
   calcGymStreakDetails,
-  sortedWeight,
 } from '../lib/calculations';
+import { buildBodyMeasurementHistory } from '../lib/bodyComposition';
 import { buildGymHistory } from '../lib/gymHistory';
 import { buildGymSessionPresentation, formatGymSessionDateTime, getGymCalendarOverview, getPreviousSessionBestLabel } from '../lib/gymIdlePresentation';
 import {
@@ -308,6 +307,7 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
   } | null>(null);
 
   const [selectedExercise, setSelectedExercise] = useState<string>('');
+  const [selectedBodyDate, setSelectedBodyDate] = useState<string | null>(null);
   const gymProgress = useMemo(
     () => activeTab === 'progresion'
       ? getUnifiedGymProgressMetrics(state.gym.sessions, todayISO())
@@ -415,16 +415,13 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
 
   const bodyWeightChartData = useMemo(() => {
     if (activeTab !== 'progresion') return [];
-    return sortedWeight(state).map((p) => ({
+    return buildBodyMeasurementHistory(state).map((p) => ({
       dateLabel: fmtDate(p.date),
       rawDate: p.date,
       kg: p.kg,
+      waist: p.waist,
     }));
   }, [activeTab, state]);
-
-  const bwVals = bodyWeightChartData.map((d) => d.kg);
-  const bwMin = bwVals.length > 0 ? Math.max(0, Math.floor(Math.min(...bwVals) - 2)) : 50;
-  const bwMax = bwVals.length > 0 ? Math.ceil(Math.max(...bwVals) + 2) : 100;
 
   const liftingChartData = useMemo(() => {
     if (activeTab !== 'progresion' || !activeExerciseMetric) return [];
@@ -2353,40 +2350,25 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
 
           <div id="gym-body-health" className="scroll-mt-24">
             <div id="qa-focus-peso" tabIndex={-1} className="outline-none">
-              <BodyCompositionCard state={state} onUpdateState={onUpdateState}>
+              <BodyCompositionCard
+                state={state}
+                onUpdateState={onUpdateState}
+                selectedDate={selectedBodyDate}
+                onSelectDate={setSelectedBodyDate}
+              >
                 {privacy && bodyWeightChartData.length >= 2 && (
                   <p className="border-t border-[var(--border)]/60 pt-3 text-xs text-[var(--text-soft)]">
                     Stream Guard oculta la evolución del peso.
                   </p>
                 )}
                 {!privacy && bodyWeightChartData.length >= 2 && (
-                  <div className="border-t border-[var(--border)]/60 pt-3.5">
-                    <div className="mb-2 flex items-center justify-between gap-2">
-                      <h3 className="text-xs font-bold text-[var(--text-soft)]">Evolución de peso</h3>
-                      {variacion != null && (
-                        <PrivacyAmount as="span" className="text-[11px] font-semibold tabular-nums text-[var(--text-faint)]">
-                          {`${variacion > 0 ? '+' : ''}${variacion.toFixed(1)} kg desde el inicio`}
-                        </PrivacyAmount>
-                      )}
-                    </div>
-                    <div className="h-40 w-full sm:h-44">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <AreaChart data={bodyWeightChartData} margin={{ top: 8, right: 10, left: -22, bottom: 0 }}>
-                          <defs>
-                            <linearGradient id="colorBw" x1="0" y1="0" x2="0" y2="1">
-                              <stop offset="5%" stopColor="var(--blue)" stopOpacity={0.24} />
-                              <stop offset="95%" stopColor="var(--blue)" stopOpacity={0} />
-                            </linearGradient>
-                          </defs>
-                          <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" opacity={0.45} vertical={false} />
-                          <XAxis dataKey="dateLabel" tick={{ fill: 'var(--text-faint)', fontSize: 10 }} axisLine={false} tickLine={false} />
-                          <YAxis domain={[bwMin, bwMax]} tick={{ fill: 'var(--text-faint)', fontSize: 10 }} axisLine={false} tickLine={false} tickFormatter={(v) => `${v} kg`} />
-                          <Tooltip content={<CustomChartTooltip unit="kg" />} />
-                          <Area type="monotone" dataKey="kg" stroke="var(--blue)" strokeWidth={2.5} isAnimationActive={false} fillOpacity={1} fill="url(#colorBw)" dot={{ r: 3, fill: 'var(--blue)', stroke: 'var(--card)', strokeWidth: 2 }} />
-                        </AreaChart>
-                      </ResponsiveContainer>
-                    </div>
-                  </div>
+                  <BodyWeightHistoryChart
+                    data={bodyWeightChartData}
+                    selectedDate={selectedBodyDate}
+                    onSelectDate={setSelectedBodyDate}
+                    variationFromStart={variacion}
+                    darkMode={Boolean(state.settings?.darkMode)}
+                  />
                 )}
               </BodyCompositionCard>
             </div>
