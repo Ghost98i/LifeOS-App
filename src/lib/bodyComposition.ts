@@ -33,6 +33,8 @@ export interface BodyCompositionSnapshotView {
   waistDelta: number | null;
   /** Latest weight minus inspected historical weight (e.g. -7.0 kg when 7 kg were lost since that date). */
   weightDiffToLatest: number | null;
+  /** Latest date's waist minus inspected historical waist when BOTH dates have waist recorded. */
+  waistDiffToLatest: number | null;
   imc: number | null;
   imcCat: ReturnType<typeof imcCategory>;
   estimate: BodyCompositionEstimate | null;
@@ -236,6 +238,7 @@ export function resolveBodyCompositionSnapshot(
       weightDelta,
       waistDelta,
       weightDiffToLatest: null,
+      waistDiffToLatest: null,
       imc,
       imcCat,
       estimate,
@@ -261,6 +264,10 @@ export function resolveBodyCompositionSnapshot(
 
   const weightDiffToLatest = latestWeight
     ? +(latestWeight.kg - activeWeight.kg).toFixed(1)
+    : null;
+  const latestDateWaist = latestWeight ? (waistByDate.get(latestWeight.date) ?? null) : null;
+  const waistDiffToLatest = activeWaist && latestDateWaist
+    ? +(latestDateWaist.waist - activeWaist.waist).toFixed(1)
     : null;
 
   const imc = calcIMC({
@@ -289,12 +296,33 @@ export function resolveBodyCompositionSnapshot(
     weightDelta,
     waistDelta,
     weightDiffToLatest,
+    waistDiffToLatest,
     imc,
     imcCat,
     estimate,
     missingWaistForSelectedDate,
     displayDate: activeWeight.date,
   };
+}
+
+/**
+ * Formats compact comparison against the current measurement (e.g. "vs. hoy: -4.7 kg · -11 cm").
+ */
+export function formatVsTodayDelta(
+  weightDiffToLatest: number | null,
+  waistDiffToLatest: number | null
+): string | null {
+  if (weightDiffToLatest === null) return null;
+  const fmtSigned = (val: number, unit: string, forceDecimal = false) => {
+    if (val === 0) return forceDecimal ? `0.0 ${unit}` : `0 ${unit}`;
+    const numStr = forceDecimal || !Number.isInteger(val) ? val.toFixed(1) : String(val);
+    return `${val > 0 ? '+' : ''}${numStr} ${unit}`;
+  };
+  const parts = [fmtSigned(weightDiffToLatest, 'kg', true)];
+  if (waistDiffToLatest !== null) {
+    parts.push(fmtSigned(waistDiffToLatest, 'cm', false));
+  }
+  return `vs. hoy: ${parts.join(' · ')}`;
 }
 
 export function parseBodyMeasurementInput(input: SaveBodyMeasurementInput): ParsedBodyMeasurementInput {

@@ -1477,6 +1477,14 @@ button:active {
   color: #A5A0FF;
 }
 
+/* Prevent Recharts internal SVG/wrapper/dots from showing harsh white focus rectangles on click/tap. */
+:is(.celestian-chart-surface, .body-weight-chart-surface) :is(.recharts-wrapper, .recharts-surface, svg g),
+:is(.celestian-chart-surface, .body-weight-chart-surface) :is(.recharts-wrapper, .recharts-surface, svg g):focus,
+:is(.celestian-chart-surface, .body-weight-chart-surface) :is(.recharts-wrapper, .recharts-surface, svg g):focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
 .gym-pr-celebration {
   background:
     radial-gradient(circle at 12% 10%, rgb(251 191 36 / 0.18), transparent 28%),

@@ -11,6 +11,7 @@ import {
   buildBodyMeasurementHistory,
   calculateFFMI,
   estimateRelativeFatMass,
+  formatVsTodayDelta,
   parseBodyMeasurementInput,
   resolveBodyCompositionSnapshot,
   resolveNeighborMeasurementDate,
@@ -19,8 +20,16 @@ import { calcIMC, imcCategory } from './calculations';
 import { BodyCompositionCard } from '../components/BodyCompositionCard';
 import {
   BodyWeightChartTooltip,
+  CELESTIAN_CHART_STROKE,
+  WEIGHT_CHART_STROKE,
   formatWeightTooltipSummary,
 } from '../components/BodyWeightHistoryChart';
+import {
+  ExerciseHistoryModal,
+  ExerciseTrendTooltip,
+  buildExerciseTrendChartData,
+} from '../components/ExerciseHistoryModal';
+import { PersonalRecordsCard } from '../components/PersonalRecordsCard';
 import { PrivacyProvider } from '../components/PrivacyAmount';
 
 const ROOT = process.cwd();
@@ -157,6 +166,8 @@ test('Bloque 39.2: Selección histórica recalcula encabezado (peso, cintura, IM
   assert.equal(histSnapshot.weightDelta, null); // First entry has no prior measurement
   assert.equal(histSnapshot.waistDelta, null);
   assert.equal(histSnapshot.weightDiffToLatest, -7.0);
+  assert.equal(histSnapshot.waistDiffToLatest, -7);
+  assert.equal(formatVsTodayDelta(histSnapshot.weightDiffToLatest, histSnapshot.waistDiffToLatest), 'vs. hoy: -7.0 kg · -7 cm');
   assert.equal(histSnapshot.imc, firstImc);
   assert.equal(histSnapshot.canStepPrev, false);
   assert.equal(histSnapshot.canStepNext, true);
@@ -181,10 +192,11 @@ test('Bloque 39.2: Selección histórica recalcula encabezado (peso, cintura, IM
   assert.match(firstHtml, new RegExp(`${firstFat.toFixed(1)} kg`));
   assert.match(firstHtml, new RegExp(`${firstLean.toFixed(1)} kg`));
   assert.match(firstHtml, new RegExp(`>${firstFfmi.toFixed(1)}<`));
+  assert.ok(firstHtml.includes('Evolución de peso'), 'El título Evolución de peso no debe desaparecer al seleccionar una fecha');
   assert.ok(firstHtml.includes(`Viendo: ${formattedFirstDate}`));
-  assert.ok(firstHtml.includes('vs. hoy: -7.0 kg'));
+  assert.ok(firstHtml.includes('vs. hoy: -7.0 kg · -7 cm'));
   assert.ok(firstHtml.includes('Volver al actual'));
-  assert.ok(firstHtml.includes(`Estimaciones orientativas (no mediciones clínicas) · ${formattedFirstDate}`));
+  assert.doesNotMatch(firstHtml, /Estimaciones orientativas \(no mediciones clínicas\)/, 'La aclaración de estimaciones orientativas solo debe vivir en el popover (i)');
   assert.match(firstHtml, /data-body-composition-prev="true" disabled="" aria-label="Medición anterior"/);
   assert.match(firstHtml, /data-body-composition-next="true" aria-label="Medición siguiente"/);
 
@@ -248,39 +260,57 @@ test('Bloque 39.3: Fecha histórica sin cintura muestra Peso e IMC exactos, cero
   assert.doesNotMatch(html, /\bNaN\b/);
   assert.doesNotMatch(html, /\bundefined\b/);
   assert.doesNotMatch(html, /96 cm cintura/);
+  assert.ok(html.includes('vs. hoy: -2.5 kg'));
+  assert.doesNotMatch(html, /vs\. hoy: -2\.5 kg ·/);
   assert.doesNotMatch(html, new RegExp(`${latestEstimate.rfmPercent.toFixed(1)}%`));
   assert.doesNotMatch(html, new RegExp(`${latestEstimate.fatMassKg.toFixed(1)} kg`));
   assert.doesNotMatch(html, new RegExp(`${latestEstimate.leanMassKg.toFixed(1)} kg`));
   assert.doesNotMatch(html, new RegExp(`>${latestEstimate.ffmi.toFixed(1)}<`));
 });
 
-test('Bloque 39.4: Tooltip enriquecido muestra fecha, peso y cintura (solo cuando existe) + higiene Celestian UI', () => {
+test('Bloque 39.4: Tooltip minimalista 100% datos (sin textos de tutorial), paridad de color #4F46E5, foco limpio y eje X sin colisiones', () => {
   const withWaistText = formatWeightTooltipSummary({
     rawDate: '2026-07-31',
-    dateLabel: '31 jul',
+    dateLabel: '31-jul.',
     kg: 116.9,
     waist: 103,
   });
-  assert.equal(withWaistText, '31 jul · 116.9 kg · 103 cm');
+  assert.equal(withWaistText, '31-jul. · 116.9 kg · 103 cm');
 
   const withoutWaistText = formatWeightTooltipSummary({
     rawDate: '2026-09-15',
-    dateLabel: '15 sept',
+    dateLabel: '15-set.',
     kg: 112.4,
     waist: null,
   });
-  assert.equal(withoutWaistText, '15 sept · 112.4 kg');
+  assert.equal(withoutWaistText, '15-set. · 112.4 kg');
 
-  const tooltipHtml = renderToStaticMarkup(
+  // Tooltip with waist: compact 2-line format (date on line 1, kg + secondary cm on line 2), ZERO tutorial phrases
+  const tooltipWithWaistHtml = renderToStaticMarkup(
     React.createElement(BodyWeightChartTooltip, {
       active: true,
-      selectedDate: null,
-      latestDate: '2026-11-20',
-      payload: [{ value: 116.9, payload: { rawDate: '2026-07-31', dateLabel: '31 jul', kg: 116.9, waist: 103 } }],
+      payload: [{ value: 114.6, payload: { rawDate: '2026-08-21', dateLabel: '21-ago.', kg: 114.6, waist: 112 } }],
     })
   );
-  assert.ok(tooltipHtml.includes('31 jul · 116.9 kg · 103 cm'));
-  assert.ok(tooltipHtml.includes('Tocá el punto para ver composición'));
+  assert.ok(tooltipWithWaistHtml.includes('21-ago.'));
+  assert.ok(tooltipWithWaistHtml.includes('114.6 kg'));
+  assert.ok(tooltipWithWaistHtml.includes('· 112 cm'));
+  assert.doesNotMatch(tooltipWithWaistHtml, /Tocá|Seleccionada|composición|volver al actual/i);
+
+  // Tooltip without waist: omits cm cleanly and has ZERO tutorial phrases
+  const tooltipNoWaistHtml = renderToStaticMarkup(
+    React.createElement(BodyWeightChartTooltip, {
+      active: true,
+      payload: [{ value: 112.4, payload: { rawDate: '2026-09-15', dateLabel: '15-set.', kg: 112.4, waist: null } }],
+    })
+  );
+  assert.ok(tooltipNoWaistHtml.includes('15-set.'));
+  assert.ok(tooltipNoWaistHtml.includes('112.4 kg'));
+  assert.doesNotMatch(tooltipNoWaistHtml, /\bcm\b/);
+  assert.doesNotMatch(tooltipNoWaistHtml, /Tocá|Seleccionada|composición|volver al actual/i);
+
+  // Color parity with Carga máxima por sesión (.gym-page --accent = #4F46E5)
+  assert.equal(WEIGHT_CHART_STROKE, '#4F46E5');
 
   // Celestian UI hygiene on both touched UI files: zero var(--blue), blue-*, sky-*, raw ASCII arrows
   for (const relPath of ['src/components/BodyCompositionCard.tsx', 'src/components/BodyWeightHistoryChart.tsx']) {
@@ -291,10 +321,132 @@ test('Bloque 39.4: Tooltip enriquecido muestra fecha, peso y cintura (solo cuand
     assert.match(src, /triggerHaptic\('light'\)/, `${relPath} debe disparar háptica ligera al cambiar medición`);
   }
 
-  // Verify generous SVG hit target & >= 44px mobile touch controls
+  // Verify generous SVG hit target, clean XAxis spacing, no washed-out #818CF8 line, and sober Volver al actual button
   const chartSrc = fs.readFileSync(path.join(ROOT, 'src/components/BodyWeightHistoryChart.tsx'), 'utf8');
   assert.match(chartSrc, /r=\{22\}\s+fill="transparent"/, 'El gráfico SVG debe incluir área táctil transparente amplia');
+  assert.match(chartSrc, /interval="preserveStartEnd"/, 'XAxis debe preservar la primera y última fecha');
+  assert.match(chartSrc, /minTickGap=\{28\}/, 'XAxis debe mantener aire mínimo entre etiquetas');
+  assert.doesNotMatch(chartSrc, /#818CF8/, 'BodyWeightHistoryChart no debe usar el lila lavado #818CF8');
+  assert.match(chartSrc, /body-weight-chart-surface/, 'El contenedor del gráfico debe aplicar la clase de limpieza de foco');
 
   const cardSrc = fs.readFileSync(path.join(ROOT, 'src/components/BodyCompositionCard.tsx'), 'utf8');
   assert.match(cardSrc, /h-11\s+w-11/, 'Controles secuenciales deben tener >= 44px en móvil');
+  assert.doesNotMatch(cardSrc, /data-body-composition-reset[\s\S]{0,180}bg-\[#4F46E5\]/, 'Volver al actual debe ser un botón secundario sobrio sin relleno sólido brillante');
+
+  const cssSrc = fs.readFileSync(path.join(ROOT, 'src/index.css'), 'utf8');
+  assert.match(cssSrc, /\.celestian-chart-surface/, 'index.css debe neutralizar el recuadro blanco de foco en los 3 gráficos via .celestian-chart-surface');
+});
+
+test('Bloque 39.5: Unificación total de Progreso (Evolución por ejercicio, Récords personales y Ficha de ejercicio)', () => {
+  assert.equal(CELESTIAN_CHART_STROKE, '#4F46E5');
+  assert.equal(WEIGHT_CHART_STROKE, CELESTIAN_CHART_STROKE);
+
+  // Deduplication and DD-mes. date formatting for ExerciseHistoryModal trend chart
+  const trendData = buildExerciseTrendChartData([
+    { sessionId: 's1', date: '2026-10-08', shortDate: '08/10', maxWeight: 55, e1rm: 73.3, volume: 1650 },
+    { sessionId: 's2a', date: '2026-11-20', shortDate: '20/11', maxWeight: 57.5, e1rm: 76.7, volume: 1725 },
+    { sessionId: 's2b', date: '2026-11-20', shortDate: '20/11', maxWeight: 60, e1rm: 80, volume: 1800 },
+  ]);
+  assert.equal(trendData.length, 2, 'Sesiones en la misma fecha deben deduplicarse en el eje X');
+  assert.equal(trendData[0].dateLabel, fmtDate('2026-10-08'));
+  assert.equal(trendData[1].dateLabel, fmtDate('2026-11-20'));
+  assert.equal(trendData[1].e1rm, 80);
+  assert.equal(trendData[1].maxWeight, 60);
+
+  // Same-day only fallback disambiguates cleanly with #1 / #2
+  const sameDayOnly = buildExerciseTrendChartData([
+    { sessionId: 's1', date: '2026-11-20', shortDate: '20/11', maxWeight: 55, e1rm: 73.3, volume: 1100 },
+    { sessionId: 's2', date: '2026-11-20', shortDate: '20/11', maxWeight: 60, e1rm: 80, volume: 1200 },
+  ]);
+  assert.equal(sameDayOnly.length, 2);
+  assert.match(sameDayOnly[0].dateLabel, /#1$/);
+  assert.match(sameDayOnly[1].dateLabel, /#2$/);
+
+  // ExerciseTrendTooltip matches minimalist 2-line format
+  const trendTooltipHtml = renderToStaticMarkup(
+    React.createElement(ExerciseTrendTooltip, {
+      active: true,
+      payload: [{ payload: trendData[1] }],
+    })
+  );
+  assert.ok(trendTooltipHtml.includes(fmtDate('2026-11-20')));
+  assert.ok(trendTooltipHtml.includes('~80 kg'));
+  assert.ok(trendTooltipHtml.includes('· Máx. 60 kg'));
+
+  // ExerciseHistoryModal clean markup: no Cerrar Ficha button, no @ before weight, no emerald volume
+  const modalHtml = renderToStaticMarkup(
+    React.createElement(ExerciseHistoryModal, {
+      exerciseName: 'Press banca inclinado',
+      sessions: [
+        {
+          id: 's1',
+          date: '2026-10-08',
+          status: 'completed',
+          exercises: [
+            {
+              id: 'ex1',
+              name: 'Press banca inclinado',
+              muscleGroup: 'Pecho',
+              equipment: 'barra',
+              sets: [
+                { id: 'st1', weight: 60, reps: 10, completed: true },
+                { id: 'st2', weight: 60, reps: 10, completed: true },
+                { id: 'st3', weight: 60, reps: 10, completed: true },
+              ],
+            },
+          ],
+        },
+        {
+          id: 's2',
+          date: '2026-11-20',
+          status: 'completed',
+          exercises: [
+            {
+              id: 'ex1',
+              name: 'Press banca inclinado',
+              muscleGroup: 'Pecho',
+              equipment: 'barra',
+              sets: [
+                { id: 'st4', weight: 62.5, reps: 8, completed: true },
+              ],
+            },
+          ],
+        },
+      ],
+      onClose: noop,
+    })
+  );
+  assert.doesNotMatch(modalHtml, /Cerrar Ficha/);
+  assert.doesNotMatch(modalHtml, /@ 60 kg/);
+  assert.match(modalHtml, /con 60 kg/);
+  assert.doesNotMatch(modalHtml, /text-emerald-/, 'El volumen en Últimas sesiones no debe usar verde esmeralda');
+
+  // PersonalRecordsCard: zero var(--blue), zero raw Unicode arrows
+  const prState = defaultState();
+  prState.gym.sessions = [
+    {
+      id: 's1',
+      date: '2026-11-20',
+      status: 'completed',
+      exercises: [
+        { id: 'e1', name: 'Press banca', muscleGroup: 'Pecho', equipment: 'barra', sets: [{ id: 'st1', weight: 80, reps: 6, completed: true }] },
+      ],
+    },
+  ];
+  const prHtml = renderToStaticMarkup(React.createElement(PersonalRecordsCard, { state: prState, onSelectExercise: noop }));
+  assert.doesNotMatch(prHtml, /[→↑↗]/, 'PersonalRecordsCard no debe renderizar flechas Unicode crudas');
+
+  for (const relPath of ['src/components/PersonalRecordsCard.tsx', 'src/components/ExerciseHistoryModal.tsx']) {
+    const src = fs.readFileSync(path.join(ROOT, relPath), 'utf8');
+    assert.doesNotMatch(src, /var\(--blue/, `${relPath} no debe usar var(--blue)`);
+    assert.doesNotMatch(src, /\b(?:bg|text|border|ring|from|to|via)-(?:blue|sky)-\d+/, `${relPath} no debe usar clases blue-* ni sky-*`);
+    assert.doesNotMatch(src, /[▲▼▶▾↗→↑‹›]/, `${relPath} no debe usar flechas Unicode crudas`);
+  }
+
+  // GimnasioView Progreso section checks: shared chart surface, arrowUpRight icon, no redundant filler subtitles
+  const gymSrc = fs.readFileSync(path.join(ROOT, 'src/components/GimnasioView.tsx'), 'utf8');
+  assert.match(gymSrc, /data-exercise-load-chart[\s\S]{0,260}celestian-chart-surface/);
+  assert.match(gymSrc, /Ver ficha completa[\s\S]{0,160}arrowUpRight/);
+  assert.doesNotMatch(gymSrc, /Frecuencia reciente/);
+  assert.doesNotMatch(gymSrc, />\s*Última sesión\s*</);
 });

@@ -12,7 +12,6 @@ import {
 import { resolveNeighborMeasurementDate } from '../lib/bodyComposition';
 import { triggerHaptic } from '../lib/haptics';
 import { fmtDate } from '../lib/storage';
-import { PrivacyAmount } from './PrivacyAmount';
 
 export interface BodyWeightChartDatum {
   rawDate: string;
@@ -25,8 +24,6 @@ export interface BodyWeightHistoryChartProps {
   data: BodyWeightChartDatum[];
   selectedDate: string | null;
   onSelectDate: (date: string | null) => void;
-  variationFromStart: number | null;
-  darkMode?: boolean;
 }
 
 interface TooltipPayloadItem {
@@ -37,9 +34,11 @@ interface TooltipPayloadItem {
 export interface BodyWeightTooltipProps {
   active?: boolean;
   payload?: TooltipPayloadItem[];
-  selectedDate: string | null;
-  latestDate: string | null;
 }
+
+/** Shared Celestian indigo brand stroke used across all 3 Progreso charts. */
+export const CELESTIAN_CHART_STROKE = '#4F46E5';
+export const WEIGHT_CHART_STROKE = CELESTIAN_CHART_STROKE;
 
 export function formatWeightTooltipSummary(datum: Pick<BodyWeightChartDatum, 'dateLabel' | 'rawDate' | 'kg' | 'waist'>): string {
   const dateText = datum.dateLabel || fmtDate(datum.rawDate) || datum.rawDate;
@@ -53,30 +52,31 @@ export function formatWeightTooltipSummary(datum: Pick<BodyWeightChartDatum, 'da
 export const BodyWeightChartTooltip: React.FC<BodyWeightTooltipProps> = ({
   active,
   payload,
-  selectedDate,
-  latestDate,
 }) => {
   if (!active || !payload || payload.length === 0) return null;
   const datum = payload[0]?.payload;
   if (!datum) return null;
 
-  const isSelected = Boolean(selectedDate && datum.rawDate === selectedDate);
-  const isLatest = Boolean(latestDate && datum.rawDate === latestDate);
+  const dateText = datum.dateLabel || fmtDate(datum.rawDate) || datum.rawDate;
+  const hasWaist = datum.waist != null && Number.isFinite(datum.waist);
 
   return (
     <div
       data-weight-chart-tooltip
-      className="z-50 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-xs shadow-xl"
+      className="z-50 w-max rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2 shadow-xl space-y-0.5"
     >
-      <p className="font-bold tabular-nums text-[var(--text)]">
-        {formatWeightTooltipSummary(datum)}
+      <p className="text-xs font-semibold text-[var(--text-soft)]">
+        {dateText}
       </p>
-      <p className="mt-0.5 text-[10px] font-medium text-[#4F46E5] dark:text-[#818CF8]">
-        {isSelected
-          ? 'Seleccionada · Tocá de nuevo para volver al actual'
-          : isLatest && !selectedDate
-            ? 'Medición actual'
-            : 'Tocá el punto para ver composición'}
+      <p className="flex items-baseline gap-1.5 tabular-nums">
+        <span className="text-sm font-extrabold text-[#4F46E5] dark:text-[#A5A0FF]">
+          {datum.kg} kg
+        </span>
+        {hasWaist && (
+          <span className="text-xs font-medium text-[var(--text-faint)]">
+            · {datum.waist} cm
+          </span>
+        )}
       </p>
     </div>
   );
@@ -93,8 +93,6 @@ export const BodyWeightHistoryChart: React.FC<BodyWeightHistoryChartProps> = Rea
   data,
   selectedDate,
   onSelectDate,
-  variationFromStart,
-  darkMode = false,
 }) => {
   const lastHandledEventRef = useRef<Event | null>(null);
 
@@ -121,13 +119,6 @@ export const BodyWeightHistoryChart: React.FC<BodyWeightHistoryChartProps> = Rea
       bwMax: Math.ceil(Math.max(...vals) + 2),
     };
   }, [data]);
-
-  const diffToLatest = useMemo(() => {
-    if (!selectedPoint || !latestPoint) return null;
-    return +(latestPoint.kg - selectedPoint.kg).toFixed(1);
-  }, [selectedPoint, latestPoint]);
-
-  const accent = darkMode ? '#818CF8' : '#4F46E5';
 
   const handleTogglePoint = (rawDate: string | null | undefined) => {
     if (!rawDate) return;
@@ -189,23 +180,20 @@ export const BodyWeightHistoryChart: React.FC<BodyWeightHistoryChartProps> = Rea
     }
 
     const isSelected = activeSelectedDate === payload.rawDate;
-    const isLatest = latestDate === payload.rawDate;
-    const labelSummary = formatWeightTooltipSummary(payload);
-    const ariaLabel = isSelected
-      ? `${labelSummary} (seleccionada, tocá para volver al actual)`
-      : isLatest && !activeSelectedDate
-        ? `${labelSummary} (actual)`
-        : `${labelSummary}, tocá para ver composición`;
+    const ariaLabel = formatWeightTooltipSummary(payload);
 
     return (
       <g
         key={`${keyPrefix}-${payload.rawDate}`}
-        role="button"
+        tabIndex={-1}
         aria-label={ariaLabel}
         data-weight-point={payload.rawDate}
         data-weight-point-kind={isHoverDot ? 'active' : 'base'}
         data-selected={isSelected ? 'true' : 'false'}
-        style={{ cursor: 'pointer' }}
+        style={{ cursor: 'pointer', outline: 'none' }}
+        onMouseDown={(event) => {
+          event.preventDefault();
+        }}
         onClick={(event) => {
           event.stopPropagation();
           lastHandledEventRef.current = event.nativeEvent;
@@ -217,21 +205,25 @@ export const BodyWeightHistoryChart: React.FC<BodyWeightHistoryChartProps> = Rea
 
         {isSelected ? (
           <>
-            <circle cx={cx} cy={cy} r={10} fill={accent} fillOpacity={0.22} />
-            <circle cx={cx} cy={cy} r={6} fill="var(--card)" stroke={accent} strokeWidth={2.5} />
-            <circle cx={cx} cy={cy} r={3.5} fill={accent} />
+            <circle cx={cx} cy={cy} r={8} fill={WEIGHT_CHART_STROKE} fillOpacity={0.18} />
+            <circle cx={cx} cy={cy} r={5.5} fill="var(--card)" stroke={WEIGHT_CHART_STROKE} strokeWidth={2.2} />
+            <circle cx={cx} cy={cy} r={3} fill={WEIGHT_CHART_STROKE} />
           </>
         ) : isHoverDot ? (
-          <>
-            <circle cx={cx} cy={cy} r={8} fill={accent} fillOpacity={0.16} />
-            <circle cx={cx} cy={cy} r={4.5} fill={accent} stroke="var(--card)" strokeWidth={2} />
-          </>
+          <circle
+            cx={cx}
+            cy={cy}
+            r={4.5}
+            fill={WEIGHT_CHART_STROKE}
+            stroke="var(--card)"
+            strokeWidth={2}
+          />
         ) : (
           <circle
             cx={cx}
             cy={cy}
-            r={isLatest && !activeSelectedDate ? 4 : 3.25}
-            fill={accent}
+            r={3}
+            fill={WEIGHT_CHART_STROKE}
             stroke="var(--card)"
             strokeWidth={2}
           />
@@ -243,122 +235,85 @@ export const BodyWeightHistoryChart: React.FC<BodyWeightHistoryChartProps> = Rea
   if (data.length < 2) return null;
 
   return (
-    <div className="border-t border-[var(--border)]/60 pt-3.5" data-body-weight-chart>
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <h3 className="text-xs font-bold text-[var(--text-soft)]">Evolución de peso</h3>
-        {activeSelectedDate && diffToLatest !== null ? (
-          <>
-            <span
-              data-weight-chart-vs-today
-              className="sm:hidden text-[11px] font-semibold tabular-nums text-[#4F46E5] dark:text-[#818CF8]"
-            >
-              {diffToLatest === 0 ? (
-                'vs. hoy: 0.0 kg'
-              ) : (
-                <>
-                  vs. hoy:{' '}
-                  <PrivacyAmount>
-                    {`${diffToLatest > 0 ? '+' : ''}${diffToLatest.toFixed(1)} kg`}
-                  </PrivacyAmount>
-                </>
-              )}
-            </span>
-            {variationFromStart != null && (
-              <PrivacyAmount as="span" className="hidden sm:inline text-[11px] font-semibold tabular-nums text-[var(--text-faint)]">
-                {`${variationFromStart > 0 ? '+' : ''}${variationFromStart.toFixed(1)} kg desde el inicio`}
-              </PrivacyAmount>
-            )}
-          </>
-        ) : (
-          variationFromStart != null && (
-            <PrivacyAmount as="span" className="text-[11px] font-semibold tabular-nums text-[var(--text-faint)]">
-              {`${variationFromStart > 0 ? '+' : ''}${variationFromStart.toFixed(1)} kg desde el inicio`}
-            </PrivacyAmount>
-          )
-        )}
-      </div>
-
-      <div
-        tabIndex={0}
-        role="region"
-        aria-label="Gráfico de evolución de peso. Tocá un punto o usá flecha izquierda y derecha para recorrer mediciones, y Escape para volver al actual."
-        onKeyDown={handleChartKeyDown}
-        className="h-40 w-full sm:h-44 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/70"
-      >
-        <ResponsiveContainer width="100%" height="100%">
-          <AreaChart
-            data={data}
-            margin={{ top: 12, right: 14, left: -12, bottom: 2 }}
-            onClick={(chartState, event) => {
-              if (event && lastHandledEventRef.current === event.nativeEvent) {
-                return;
-              }
-              const rawLabel = typeof chartState?.activeLabel === 'string' ? chartState.activeLabel : null;
-              if (rawLabel && data.some((d) => d.rawDate === rawLabel)) {
-                handleTogglePoint(rawLabel);
-                return;
-              }
-              const idx = typeof chartState?.activeTooltipIndex === 'number'
-                ? chartState.activeTooltipIndex
-                : Number(chartState?.activeTooltipIndex);
-              if (Number.isInteger(idx) && idx >= 0 && idx < data.length) {
-                handleTogglePoint(data[idx].rawDate);
-              }
-            }}
-          >
-            <defs>
-              <linearGradient id="colorBwCelestian" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor={accent} stopOpacity={0.24} />
-                <stop offset="95%" stopColor={accent} stopOpacity={0} />
-              </linearGradient>
-            </defs>
-            <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" opacity={0.45} vertical={false} />
-            <XAxis
-              dataKey="rawDate"
-              padding={{ left: 10, right: 10 }}
-              tickFormatter={(value) => fmtDate(String(value))}
-              tick={{ fill: 'var(--text-faint)', fontSize: 10 }}
-              axisLine={false}
-              tickLine={false}
+    <div
+      data-body-weight-chart
+      tabIndex={0}
+      role="region"
+      aria-label="Evolución de peso"
+      onMouseDown={(event) => {
+        event.preventDefault();
+      }}
+      onKeyDown={handleChartKeyDown}
+      className="celestian-chart-surface body-weight-chart-surface h-40 w-full sm:h-44 rounded-xl outline-none focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-400/50"
+    >
+      <ResponsiveContainer width="100%" height="100%">
+        <AreaChart
+          data={data}
+          margin={{ top: 8, right: 10, left: -18, bottom: 0 }}
+          onClick={(chartState, event) => {
+            if (event && lastHandledEventRef.current === event.nativeEvent) {
+              return;
+            }
+            const rawLabel = typeof chartState?.activeLabel === 'string' ? chartState.activeLabel : null;
+            if (rawLabel && data.some((d) => d.rawDate === rawLabel)) {
+              handleTogglePoint(rawLabel);
+              return;
+            }
+            const idx = typeof chartState?.activeTooltipIndex === 'number'
+              ? chartState.activeTooltipIndex
+              : Number(chartState?.activeTooltipIndex);
+            if (Number.isInteger(idx) && idx >= 0 && idx < data.length) {
+              handleTogglePoint(data[idx].rawDate);
+            }
+          }}
+        >
+          <defs>
+            <linearGradient id="colorBw" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="5%" stopColor={CELESTIAN_CHART_STROKE} stopOpacity={0.22} />
+              <stop offset="95%" stopColor={CELESTIAN_CHART_STROKE} stopOpacity={0} />
+            </linearGradient>
+          </defs>
+          <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" opacity={0.45} vertical={false} />
+          <XAxis
+            dataKey="rawDate"
+            interval="preserveStartEnd"
+            minTickGap={28}
+            padding={{ left: 8, right: 8 }}
+            tickFormatter={(value) => fmtDate(String(value))}
+            tick={{ fill: 'var(--text-faint)', fontSize: 10 }}
+            axisLine={false}
+            tickLine={false}
+          />
+          <YAxis
+            domain={[bwMin, bwMax]}
+            tick={{ fill: 'var(--text-faint)', fontSize: 10 }}
+            axisLine={false}
+            tickLine={false}
+            tickFormatter={(v) => `${v} kg`}
+          />
+          {activeSelectedDate && (
+            <ReferenceLine
+              x={activeSelectedDate}
+              stroke={WEIGHT_CHART_STROKE}
+              strokeDasharray="3 3"
+              strokeWidth={1}
+              strokeOpacity={0.35}
             />
-            <YAxis
-              domain={[bwMin, bwMax]}
-              tick={{ fill: 'var(--text-faint)', fontSize: 10 }}
-              axisLine={false}
-              tickLine={false}
-              tickFormatter={(v) => `${v} kg`}
-            />
-            {activeSelectedDate && (
-              <ReferenceLine
-                x={activeSelectedDate}
-                stroke={accent}
-                strokeDasharray="3 3"
-                strokeWidth={1.5}
-                strokeOpacity={0.65}
-              />
-            )}
-            <Tooltip
-              content={
-                <BodyWeightChartTooltip
-                  selectedDate={activeSelectedDate}
-                  latestDate={latestDate}
-                />
-              }
-            />
-            <Area
-              type="monotone"
-              dataKey="kg"
-              stroke={accent}
-              strokeWidth={2.5}
-              isAnimationActive={false}
-              fillOpacity={1}
-              fill="url(#colorBwCelestian)"
-              dot={(dotProps) => renderDot(dotProps as CustomDotProps, false)}
-              activeDot={(dotProps) => renderDot(dotProps as CustomDotProps, true)}
-            />
-          </AreaChart>
-        </ResponsiveContainer>
-      </div>
+          )}
+          <Tooltip content={<BodyWeightChartTooltip />} />
+          <Area
+            type="monotone"
+            dataKey="kg"
+            stroke={WEIGHT_CHART_STROKE}
+            strokeWidth={2.5}
+            isAnimationActive={false}
+            fillOpacity={1}
+            fill="url(#colorBw)"
+            dot={(dotProps) => renderDot(dotProps as CustomDotProps, false)}
+            activeDot={(dotProps) => renderDot(dotProps as CustomDotProps, true)}
+          />
+        </AreaChart>
+      </ResponsiveContainer>
     </div>
   );
 });

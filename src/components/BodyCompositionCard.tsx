@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import type { LifeOSState } from '../types';
 import {
   applyBodyMeasurementSnapshot,
+  formatVsTodayDelta,
   parseBodyMeasurementInput,
   resolveBodyCompositionSnapshot,
   resolveNeighborMeasurementDate,
@@ -21,10 +22,10 @@ interface BodyCompositionCardProps {
 }
 
 const FOCUS_INDIGO =
-  'outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70';
+  'outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/60';
 
 const FIELD_INDIGO =
-  'w-full rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text)] outline-none focus:border-[#4F46E5] dark:focus:border-[#818CF8] focus-visible:ring-2 focus-visible:ring-indigo-400/35 transition-colors motion-reduce:transition-none';
+  'w-full rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text)] outline-none focus:border-[#4F46E5] dark:focus:border-[#A5A0FF] focus-visible:ring-2 focus-visible:ring-indigo-400/35 transition-colors motion-reduce:transition-none';
 
 export const BodyCompositionCard: React.FC<BodyCompositionCardProps> = React.memo(({
   state,
@@ -57,6 +58,18 @@ export const BodyCompositionCard: React.FC<BodyCompositionCardProps> = React.mem
   const snapshot = useMemo(
     () => resolveBodyCompositionSnapshot(state, activeSelectedDate),
     [state, activeSelectedDate]
+  );
+
+  const variationFromStart = useMemo(() => {
+    if (snapshot.timeline.length < 2) return null;
+    const first = snapshot.timeline[0].kg;
+    const last = snapshot.timeline[snapshot.timeline.length - 1].kg;
+    return +(last - first).toFixed(1);
+  }, [snapshot.timeline]);
+
+  const vsTodayLabel = useMemo(
+    () => formatVsTodayDelta(snapshot.weightDiffToLatest, snapshot.waistDiffToLatest),
+    [snapshot.weightDiffToLatest, snapshot.waistDiffToLatest]
   );
 
   const existingForFormDate = useMemo(() => {
@@ -144,7 +157,8 @@ export const BodyCompositionCard: React.FC<BodyCompositionCardProps> = React.mem
     !snapshot.latestWaist && 'cintura',
   ].filter(Boolean) as string[];
 
-  const showHistoryBar = !privacy && snapshot.timeline.length >= 2;
+  const hasHistoryTimeline = snapshot.timeline.length >= 2;
+  const showHistoryChartSection = !privacy && hasHistoryTimeline;
 
   return (
     <section
@@ -156,14 +170,14 @@ export const BodyCompositionCard: React.FC<BodyCompositionCardProps> = React.mem
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 basis-full items-center gap-2.5 sm:basis-auto">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-500/20 bg-indigo-50/90 text-[#4F46E5] dark:border-indigo-400/25 dark:bg-indigo-500/15 dark:text-[#818CF8]">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-500/20 bg-indigo-500/12 text-[#4F46E5] dark:text-[#A5A0FF]">
             <AppIcon name="scale" className="h-4.5 w-4.5" />
           </span>
           <div className="min-w-0">
             <div className="flex items-center gap-1">
               <h2 className="text-sm font-bold text-[var(--text)]">Composición corporal</h2>
               <ContextualHelp label="Cómo se calcula la composición corporal">
-                Usa tu altura, sexo y cintura para estimar grasa corporal (fórmula RFM), masa magra libre de grasa, FFMI (desarrollo muscular relativo a tu estatura) e IMC orientativo. Medí la cintura a la altura del ombligo en ayunas para comparar con consistencia.
+                Usa tu altura, sexo y cintura para estimar grasa corporal (fórmula RFM), masa magra libre de grasa, FFMI (desarrollo muscular relativo a tu estatura) e IMC orientativo. Son estimaciones orientativas (no mediciones clínicas). Medí la cintura a la altura del ombligo en ayunas para comparar con consistencia.
               </ContextualHelp>
             </div>
             <div
@@ -218,7 +232,7 @@ export const BodyCompositionCard: React.FC<BodyCompositionCardProps> = React.mem
               setSaveError(null);
               setShowForm((prev) => !prev);
             }}
-            className={`min-h-11 shrink-0 rounded-xl px-3 text-xs font-bold text-[#4F46E5] hover:bg-indigo-50/80 dark:text-[#818CF8] dark:hover:bg-indigo-500/15 cursor-pointer transition-colors motion-reduce:transition-none ${FOCUS_INDIGO}`}
+            className={`min-h-11 shrink-0 rounded-xl px-3 text-xs font-bold text-[#4F46E5] hover:bg-[var(--surface-muted)] dark:text-[#A5A0FF] cursor-pointer transition-colors motion-reduce:transition-none ${FOCUS_INDIGO}`}
           >
             {showForm ? 'Cerrar' : '+ Registrar medición'}
           </button>
@@ -318,7 +332,7 @@ export const BodyCompositionCard: React.FC<BodyCompositionCardProps> = React.mem
             </button>
             <button
               type="submit"
-              className={`min-h-10 rounded-lg bg-[#4F46E5] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#4338CA] dark:hover:bg-[#6366F1] cursor-pointer transition-colors motion-reduce:transition-none ${FOCUS_INDIGO}`}
+              className={`min-h-10 rounded-lg bg-[#4F46E5] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#4338CA] cursor-pointer transition-colors motion-reduce:transition-none ${FOCUS_INDIGO}`}
             >
               Guardar medición
             </button>
@@ -326,86 +340,9 @@ export const BodyCompositionCard: React.FC<BodyCompositionCardProps> = React.mem
         </form>
       )}
 
-      {/* Persistent Time-Travel Bar (fixed single-row height -> CLS = 0) */}
-      {showHistoryBar && (
-        <div
-          role="group"
-          aria-label="Navegación por historial de composición corporal"
-          onKeyDown={handleNavigatorKeyDown}
-          className="flex h-11 sm:h-9 flex-nowrap items-center justify-between gap-1.5"
-        >
-          <div className="flex min-w-0 items-center gap-2 overflow-hidden">
-            {snapshot.isHistorical && snapshot.selectedDate ? (
-              <>
-                <span
-                  data-body-composition-viewing-chip
-                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-indigo-500/25 bg-indigo-50 px-2 py-1 text-[11px] font-semibold leading-none whitespace-nowrap text-[#4F46E5] dark:border-indigo-400/30 dark:bg-indigo-500/15 dark:text-indigo-300"
-                >
-                  <AppIcon name="history" className="hidden sm:block h-3 w-3 shrink-0" />
-                  <span>Viendo: {fmtDate(snapshot.selectedDate)}</span>
-                </span>
-                {snapshot.weightDiffToLatest !== null && (
-                  <span
-                    data-body-composition-vs-today
-                    className="hidden sm:inline-flex truncate text-[11px] font-semibold tabular-nums text-[var(--text-soft)]"
-                  >
-                    {snapshot.weightDiffToLatest === 0
-                      ? 'vs. hoy: 0.0 kg'
-                      : `vs. hoy: ${snapshot.weightDiffToLatest > 0 ? '+' : ''}${snapshot.weightDiffToLatest.toFixed(1)} kg`}
-                  </span>
-                )}
-              </>
-            ) : (
-              <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-[11px] font-medium text-[var(--text-faint)]">
-                <AppIcon name="calendar" className="h-3.5 w-3.5 shrink-0 text-[var(--text-faint)]" />
-                <span className="truncate">
-                  Última · {snapshot.latestWeight ? fmtDate(snapshot.latestWeight.date) : ''}
-                </span>
-              </span>
-            )}
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1">
-            {snapshot.isHistorical && (
-              <button
-                type="button"
-                data-body-composition-reset
-                onClick={handleReturnToCurrent}
-                className={`inline-flex h-11 sm:h-9 shrink-0 items-center gap-1 rounded-xl bg-[#4F46E5] px-2 sm:px-2.5 text-[11px] sm:text-xs font-semibold whitespace-nowrap text-white hover:bg-[#4338CA] dark:bg-[#4F46E5] dark:hover:bg-[#6366F1] cursor-pointer transition-colors motion-reduce:transition-none ${FOCUS_INDIGO}`}
-              >
-                <AppIcon name="rotateCcw" className="h-3.5 w-3.5 shrink-0" />
-                <span>Volver al actual</span>
-              </button>
-            )}
-            <button
-              type="button"
-              data-body-composition-prev
-              onClick={() => handleStep('prev')}
-              disabled={!snapshot.canStepPrev}
-              aria-label="Medición anterior"
-              title="Medición anterior"
-              className={`inline-flex h-11 w-11 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] text-[var(--text-soft)] hover:border-[#4F46E5]/50 hover:text-[#4F46E5] dark:hover:border-[#818CF8]/50 dark:hover:text-[#818CF8] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors motion-reduce:transition-none ${FOCUS_INDIGO}`}
-            >
-              <AppIcon name="chevronLeft" className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              data-body-composition-next
-              onClick={() => handleStep('next')}
-              disabled={!snapshot.canStepNext}
-              aria-label="Medición siguiente"
-              title="Medición siguiente"
-              className={`inline-flex h-11 w-11 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] text-[var(--text-soft)] hover:border-[#4F46E5]/50 hover:text-[#4F46E5] dark:hover:border-[#818CF8]/50 dark:hover:text-[#818CF8] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors motion-reduce:transition-none ${FOCUS_INDIGO}`}
-            >
-              <AppIcon name="chevronRight" className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Metrics Summary */}
       {snapshot.estimate ? (
-        <div className="space-y-2.5 pt-1">
+        <div className="pt-1">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" data-body-composition-kpis>
             <div className="rounded-xl bg-[var(--surface-muted)] p-2.5 border border-[var(--border)]/60" data-kpi="rfm">
               <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-faint)]">
@@ -446,16 +383,9 @@ export const BodyCompositionCard: React.FC<BodyCompositionCardProps> = React.mem
               <span className="mt-0.5 block text-[10px] text-[var(--text-faint)]">Masa magra / m²</span>
             </div>
           </div>
-
-          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-faint)]" data-body-composition-footnote>
-            <span>
-              Estimaciones orientativas (no mediciones clínicas)
-              {snapshot.displayDate ? ` · ${fmtDate(snapshot.displayDate)}` : ''}
-            </span>
-          </div>
         </div>
       ) : snapshot.missingWaistForSelectedDate ? (
-        <div className="space-y-2.5 pt-1" data-missing-waist-fallback="true">
+        <div className="pt-1" data-missing-waist-fallback="true">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" data-body-composition-kpis>
             <div className="rounded-xl bg-[var(--surface-muted)] p-2.5 border border-[var(--border)]/60" data-kpi="rfm">
               <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-faint)]">
@@ -486,13 +416,6 @@ export const BodyCompositionCard: React.FC<BodyCompositionCardProps> = React.mem
               <span className="mt-0.5 block text-[10px] text-[var(--text-faint)]">Sin cintura registrada</span>
             </div>
           </div>
-
-          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-faint)]" data-body-composition-footnote>
-            <span>
-              Estimaciones orientativas (no mediciones clínicas)
-              {snapshot.displayDate ? ` · ${fmtDate(snapshot.displayDate)}` : ''}
-            </span>
-          </div>
         </div>
       ) : (
         <p className="rounded-xl bg-[var(--surface-muted)] p-3 text-xs font-medium text-[var(--text-soft)]">
@@ -502,7 +425,121 @@ export const BodyCompositionCard: React.FC<BodyCompositionCardProps> = React.mem
         </p>
       )}
 
-      {children}
+      {/* Privacy notice for chart */}
+      {privacy && hasHistoryTimeline && (
+        <p className="border-t border-[var(--border)]/60 pt-3 text-xs text-[var(--text-soft)]">
+          Stream Guard oculta la evolución del peso.
+        </p>
+      )}
+
+      {/* Quiet Chart Header + Unified History Navigation (fixed height -> CLS = 0) */}
+      {showHistoryChartSection && (
+        <div className="border-t border-[var(--border)]/60 pt-3.5 space-y-2">
+          <div
+            role="group"
+            aria-label="Evolución de peso y navegación por historial"
+            onKeyDown={handleNavigatorKeyDown}
+            className="space-y-1.5 sm:space-y-0"
+          >
+            <div className="flex h-11 sm:h-7 flex-nowrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+                <h3 className="shrink-0 text-xs font-bold text-[var(--text-soft)] whitespace-nowrap">
+                  Evolución de peso
+                </h3>
+                {snapshot.isHistorical && snapshot.selectedDate && (
+                  <>
+                    <span
+                      data-body-composition-viewing-chip
+                      className="hidden sm:inline-flex shrink-0 items-center rounded-md border border-[var(--border)] bg-[var(--surface-muted)]/80 px-2 py-0.5 text-[11px] font-semibold leading-tight whitespace-nowrap text-[var(--text)] dark:bg-white/[0.04]"
+                    >
+                      Viendo: {fmtDate(snapshot.selectedDate)}
+                    </span>
+                    {vsTodayLabel && (
+                      <span
+                        data-body-composition-vs-today
+                        className="hidden sm:inline truncate text-[11px] font-medium tabular-nums text-[var(--text-faint)]"
+                      >
+                        {vsTodayLabel}
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                {snapshot.isHistorical ? (
+                  <button
+                    type="button"
+                    data-body-composition-reset
+                    onClick={handleReturnToCurrent}
+                    className={`inline-flex h-11 sm:h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)]/70 px-2 sm:px-2.5 text-[11px] font-semibold whitespace-nowrap text-[var(--text-soft)] hover:border-indigo-500/40 hover:text-[var(--text)] dark:bg-white/[0.04] dark:hover:bg-white/[0.08] cursor-pointer transition-colors motion-reduce:transition-none ${FOCUS_INDIGO}`}
+                  >
+                    <AppIcon name="rotateCcw" className="hidden sm:block h-3 w-3 shrink-0 text-[#4F46E5] dark:text-[#A5A0FF]" />
+                    <span>Volver al actual</span>
+                  </button>
+                ) : (
+                  variationFromStart != null && (
+                    <span className="hidden sm:inline mr-1 text-[11px] font-semibold tabular-nums text-[var(--text-faint)]">
+                      {`${variationFromStart > 0 ? '+' : ''}${variationFromStart.toFixed(1)} kg desde el inicio`}
+                    </span>
+                  )
+                )}
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    data-body-composition-prev
+                    onClick={() => handleStep('prev')}
+                    disabled={!snapshot.canStepPrev}
+                    aria-label="Medición anterior"
+                    title="Medición anterior"
+                    className={`inline-flex h-11 w-11 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface-muted)]/70 text-[var(--text-soft)] hover:border-indigo-500/40 hover:text-[var(--text)] dark:bg-white/[0.04] dark:hover:bg-white/[0.08] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors motion-reduce:transition-none ${FOCUS_INDIGO}`}
+                  >
+                    <AppIcon name="chevronLeft" className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    data-body-composition-next
+                    onClick={() => handleStep('next')}
+                    disabled={!snapshot.canStepNext}
+                    aria-label="Medición siguiente"
+                    title="Medición siguiente"
+                    className={`inline-flex h-11 w-11 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface-muted)]/70 text-[var(--text-soft)] hover:border-indigo-500/40 hover:text-[var(--text)] dark:bg-white/[0.04] dark:hover:bg-white/[0.08] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors motion-reduce:transition-none ${FOCUS_INDIGO}`}
+                  >
+                    <AppIcon name="chevronRight" className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Mobile single-line context row (constant height -> CLS = 0) */}
+            <div className="flex sm:hidden h-6 items-center gap-2 overflow-hidden text-[11px] tabular-nums">
+              {snapshot.isHistorical && snapshot.selectedDate ? (
+                <>
+                  <span
+                    data-body-composition-viewing-chip-mobile
+                    className="inline-flex shrink-0 items-center rounded-md border border-[var(--border)] bg-[var(--surface-muted)]/80 px-2 py-0.5 text-[11px] font-semibold leading-tight whitespace-nowrap text-[var(--text)] dark:bg-white/[0.04]"
+                  >
+                    Viendo: {fmtDate(snapshot.selectedDate)}
+                  </span>
+                  {vsTodayLabel && (
+                    <span data-body-composition-vs-today-mobile className="truncate font-medium text-[var(--text-faint)]">
+                      {vsTodayLabel}
+                    </span>
+                  )}
+                </>
+              ) : (
+                variationFromStart != null && (
+                  <span className="truncate font-medium text-[var(--text-faint)]">
+                    {`${variationFromStart > 0 ? '+' : ''}${variationFromStart.toFixed(1)} kg desde el inicio`}
+                  </span>
+                )
+              )}
+            </div>
+          </div>
+
+          {children}
+        </div>
+      )}
     </section>
   );
 });

@@ -124,7 +124,8 @@ test('body composition protects recorded and estimated values in DOM while retai
   assert.match(hidden, /Revelar importe/);
   assert.match(visible, /82\.4 kg/);
   assert.match(visible, /91\.7 cm cintura/);
-  assert.match(visible, /no mediciones clínicas/);
+  assert.match(visible, /Cómo se calcula la composición corporal/);
+  assert.doesNotMatch(visible, /Estimaciones orientativas/);
   assert.deepEqual(state, before);
 });
 

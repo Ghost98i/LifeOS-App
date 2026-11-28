@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ResponsiveContainer,
-  LineChart,
-  Line,
+  AreaChart,
+  Area,
   XAxis,
   YAxis,
   Tooltip,
@@ -26,7 +26,7 @@ import { ActiveWorkoutView } from './ActiveWorkoutView';
 import { GymPlateCalculator } from './GymPlateCalculator';
 import { PersonalRecordsCard } from './PersonalRecordsCard';
 import { BodyCompositionCard } from './BodyCompositionCard';
-import { BodyWeightHistoryChart } from './BodyWeightHistoryChart';
+import { BodyWeightHistoryChart, CELESTIAN_CHART_STROKE } from './BodyWeightHistoryChart';
 import { WorkoutSummaryModal } from './WorkoutSummaryModal';
 import { ExerciseHistoryModal } from './ExerciseHistoryModal';
 import { PageHeader } from './PageHeader';
@@ -54,10 +54,7 @@ import {
   nowTimeHHmm,
 } from '../lib/gymMetrics';
 import type { ExerciseMetricTarget } from '../lib/gymMetrics';
-import {
-  weightVariation,
-  calcGymStreakDetails,
-} from '../lib/calculations';
+import { calcGymStreakDetails } from '../lib/calculations';
 import { buildBodyMeasurementHistory } from '../lib/bodyComposition';
 import { buildGymHistory } from '../lib/gymHistory';
 import { buildGymSessionPresentation, formatGymSessionDateTime, getGymCalendarOverview, getPreviousSessionBestLabel } from '../lib/gymIdlePresentation';
@@ -319,7 +316,6 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
     || null;
   const activeExercise = activeExerciseMetric?.exerciseName || '';
 
-  const variacion = useMemo(() => activeTab === 'progresion' ? weightVariation(state) : null, [activeTab, state]);
   const isRestDayToday = launcherPlan.explicitRest;
   const localGymSessions = state.gym.sessions;
   const allVisibleGymSessions = useMemo(() => {
@@ -425,15 +421,40 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
 
   const liftingChartData = useMemo(() => {
     if (activeTab !== 'progresion' || !activeExerciseMetric) return [];
-    return getExerciseHistory(gymSessions || [], {
+    const rawPoints = getExerciseHistory(gymSessions || [], {
       exerciseId: activeExerciseMetric.exerciseId,
       exerciseName: activeExerciseMetric.exerciseName,
-    }).chartPoints.map((point) => ({
-      dateLabel: fmtDate(point.date),
+    }).chartPoints;
+
+    const distinctDates = new Set(rawPoints.map((p) => p.date));
+    if (distinctDates.size >= 2) {
+      const byDate = new Map<string, { pointKey: string; dateLabel: string; rawDate: string; kg: number }>();
+      for (const point of rawPoints) {
+        const prev = byDate.get(point.date);
+        if (!prev || point.maxWeight >= prev.kg) {
+          byDate.set(point.date, {
+            pointKey: point.date,
+            dateLabel: fmtDate(point.date),
+            rawDate: point.date,
+            kg: point.maxWeight,
+          });
+        }
+      }
+      return [...byDate.values()];
+    }
+
+    return rawPoints.map((point, idx) => ({
+      pointKey: `${point.sessionId}-${idx}`,
+      dateLabel: rawPoints.length > 1 ? `${fmtDate(point.date)} #${idx + 1}` : fmtDate(point.date),
       rawDate: point.date,
       kg: point.maxWeight,
     }));
   }, [activeTab, activeExerciseMetric, gymSessions]);
+
+  const liftingTickByKey = useMemo(
+    () => new Map(liftingChartData.map((d) => [d.pointKey, d.dateLabel])),
+    [liftingChartData]
+  );
 
   const liftVals = liftingChartData.map((d) => d.kg);
   const liftMin = liftVals.length > 0 ? Math.max(0, Math.floor(Math.min(...liftVals) - 5)) : 0;
@@ -443,9 +464,14 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
     if (active && payload && payload.length) {
       const item = payload[0];
       return (
-        <div className="bg-[var(--card)] border border-[var(--border)] p-3 rounded-xl shadow-xl text-xs space-y-1 z-50">
-          <p className="font-semibold text-[var(--text-soft)]">{item.payload.dateLabel || item.payload.rawDate}</p>
-          <p className="tabular-nums text-[var(--blue)] font-extrabold text-sm">
+        <div
+          data-exercise-chart-tooltip
+          className="z-50 w-max rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2 shadow-xl space-y-0.5"
+        >
+          <p className="text-xs font-semibold text-[var(--text-soft)]">
+            {item.payload.dateLabel || item.payload.rawDate}
+          </p>
+          <p className="tabular-nums text-sm font-extrabold text-[#4F46E5] dark:text-[#A5A0FF]">
             {item.value} {unit || 'kg'}
           </p>
         </div>
@@ -2312,8 +2338,8 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
           <section data-gym-progress-overview className="overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--card)] shadow-[var(--card-shadow)]">
             <div className="grid gap-6 p-5 sm:p-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
               <div>
-                <div className="flex items-center gap-2 text-[var(--blue)]">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--blue-soft)] border border-[var(--blue)]/20">
+                <div className="flex items-center gap-2 text-[#4F46E5] dark:text-[#A5A0FF]">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-xl border border-indigo-500/20 bg-indigo-500/12">
                     <AppIcon name="activity" className="h-4 w-4" />
                   </span>
                   <h2 className="text-sm font-bold text-[var(--text)]">Entrenamientos esta semana</h2>
@@ -2356,18 +2382,11 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                 selectedDate={selectedBodyDate}
                 onSelectDate={setSelectedBodyDate}
               >
-                {privacy && bodyWeightChartData.length >= 2 && (
-                  <p className="border-t border-[var(--border)]/60 pt-3 text-xs text-[var(--text-soft)]">
-                    Stream Guard oculta la evolución del peso.
-                  </p>
-                )}
                 {!privacy && bodyWeightChartData.length >= 2 && (
                   <BodyWeightHistoryChart
                     data={bodyWeightChartData}
                     selectedDate={selectedBodyDate}
                     onSelectDate={setSelectedBodyDate}
-                    variationFromStart={variacion}
-                    darkMode={Boolean(state.settings?.darkMode)}
                   />
                 )}
               </BodyCompositionCard>
@@ -2382,7 +2401,7 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
               {/* Header — same clean structure as Composición corporal */}
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--blue-soft)] text-[var(--blue)] border border-[var(--blue)]/20">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-500/20 bg-indigo-500/12 text-[#4F46E5] dark:text-[#A5A0FF]">
                     <AppIcon name="activity" className="h-4.5 w-4.5" />
                   </span>
                   <div className="min-w-0">
@@ -2393,10 +2412,10 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setHistoryExercise({ exerciseId: activeExerciseMetric.exerciseId, exerciseName: activeExerciseMetric.exerciseName })}
-                        className="inline-flex items-center gap-0.5 font-bold text-[var(--blue)] hover:underline cursor-pointer"
+                        className="inline-flex items-center gap-1 font-bold text-[#4F46E5] dark:text-[#A5A0FF] hover:underline cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 rounded"
                       >
                         <span>Ver ficha completa</span>
-                        <span aria-hidden="true">↗</span>
+                        <AppIcon name="arrowUpRight" className="h-3.5 w-3.5 shrink-0" />
                       </button>
                     </div>
                   </div>
@@ -2407,7 +2426,7 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                     aria-label="Elegir ejercicio"
                     value={activeExerciseMetric.key}
                     onChange={(e) => setSelectedExercise(e.target.value)}
-                    className="min-h-10 w-full min-w-0 max-w-full rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3 text-xs font-bold text-[var(--text)] outline-none focus:border-[var(--blue)]"
+                    className="min-h-10 w-full min-w-0 max-w-full rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3 text-xs font-bold text-[var(--text)] outline-none focus:border-[#4F46E5] dark:focus:border-[#A5A0FF] focus-visible:ring-2 focus-visible:ring-indigo-400/35"
                   >
                     {gymProgress.exercises.map((exercise) => (
                       <option key={exercise.key} value={exercise.key}>{exercise.exerciseName}</option>
@@ -2447,9 +2466,6 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                   <strong className="mt-0.5 block text-lg tabular-nums font-extrabold text-[var(--text)]">
                     {activeExerciseMetric.lastExecution ? fmtDate(activeExerciseMetric.lastExecution.date) : '—'}
                   </strong>
-                  <span className="mt-0.5 block text-[10px] text-[var(--text-faint)]">
-                    Última sesión
-                  </span>
                 </div>
 
                 <div className="rounded-xl bg-[var(--surface-muted)] p-2.5 border border-[var(--border)]/60">
@@ -2459,9 +2475,6 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                   <strong className="mt-0.5 block text-lg tabular-nums font-extrabold text-[var(--text)]">
                     {activeExerciseMetric.recentSessionCount}
                   </strong>
-                  <span className="mt-0.5 block text-[10px] text-[var(--text-faint)]">
-                    Frecuencia reciente
-                  </span>
                 </div>
 
                 <div className="rounded-xl bg-[var(--surface-muted)] p-2.5 border border-[var(--border)]/60">
@@ -2486,15 +2499,46 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                       {liftingChartData.length} sesiones
                     </span>
                   </div>
-                  <div className="h-44 w-full sm:h-48">
+                  <div
+                    data-exercise-load-chart
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                    }}
+                    className="celestian-chart-surface h-44 w-full sm:h-48 rounded-xl outline-none"
+                  >
                     <ResponsiveContainer width="100%" height="100%">
-                      <LineChart data={liftingChartData} margin={{ top: 8, right: 10, left: -22, bottom: 0 }}>
+                      <AreaChart data={liftingChartData} margin={{ top: 8, right: 10, left: -18, bottom: 0 }}>
+                        <defs>
+                          <linearGradient id="colorLift" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor={CELESTIAN_CHART_STROKE} stopOpacity={0.22} />
+                            <stop offset="95%" stopColor={CELESTIAN_CHART_STROKE} stopOpacity={0} />
+                          </linearGradient>
+                        </defs>
                         <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" opacity={0.45} vertical={false} />
-                        <XAxis dataKey="dateLabel" tick={{ fill: 'var(--text-faint)', fontSize: 10 }} axisLine={false} tickLine={false} />
+                        <XAxis
+                          dataKey="pointKey"
+                          interval="preserveStartEnd"
+                          minTickGap={28}
+                          padding={{ left: 8, right: 8 }}
+                          tickFormatter={(key) => liftingTickByKey.get(String(key)) || ''}
+                          tick={{ fill: 'var(--text-faint)', fontSize: 10 }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
                         <YAxis domain={[liftMin, liftMax]} tick={{ fill: 'var(--text-faint)', fontSize: 10 }} axisLine={false} tickLine={false} tickFormatter={(v) => `${v} kg`} />
                         <Tooltip content={<CustomChartTooltip unit="kg" />} />
-                        <Line type="monotone" dataKey="kg" stroke="var(--blue)" strokeWidth={2.5} isAnimationActive={false} dot={{ r: 3, fill: 'var(--blue)', stroke: 'var(--card)', strokeWidth: 2 }} />
-                      </LineChart>
+                        <Area
+                          type="monotone"
+                          dataKey="kg"
+                          stroke={CELESTIAN_CHART_STROKE}
+                          strokeWidth={2.5}
+                          isAnimationActive={false}
+                          fillOpacity={1}
+                          fill="url(#colorLift)"
+                          dot={{ r: 3, fill: CELESTIAN_CHART_STROKE, stroke: 'var(--card)', strokeWidth: 2 }}
+                          activeDot={{ r: 4.5, fill: CELESTIAN_CHART_STROKE, stroke: 'var(--card)', strokeWidth: 2 }}
+                        />
+                      </AreaChart>
                     </ResponsiveContainer>
                   </div>
                 </div>

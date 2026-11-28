@@ -69,7 +69,7 @@ export const PersonalRecordsCard: React.FC<PersonalRecordsCardProps> = React.mem
       {/* Header */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--blue-soft)] text-[var(--blue)] border border-[var(--blue)]/20">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-500/20 bg-indigo-500/12 text-[#4F46E5] dark:text-[#A5A0FF]">
             <AppIcon name="trophy" className="h-4 w-4" />
           </span>
           <div>
@@ -91,9 +91,10 @@ export const PersonalRecordsCard: React.FC<PersonalRecordsCardProps> = React.mem
           <button
             type="button"
             onClick={() => setIsExpanded((prev) => !prev)}
-            className="min-h-10 rounded-xl px-2.5 text-xs font-bold text-[var(--blue)] hover:bg-[var(--surface-muted)] cursor-pointer shrink-0 transition-colors"
+            className="inline-flex min-h-10 items-center gap-1 rounded-xl px-2.5 text-xs font-bold text-[#4F46E5] dark:text-[#A5A0FF] hover:bg-[var(--surface-muted)] cursor-pointer shrink-0 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60"
           >
-            {isExpanded ? 'Contraer ↑' : `Ver todos (${totalPRs}) →`}
+            <span>{isExpanded ? 'Contraer' : `Ver todos (${totalPRs})`}</span>
+            <AppIcon name={isExpanded ? 'chevronUp' : 'arrowRight'} className="h-3.5 w-3.5 shrink-0" />
           </button>
         )}
       </div>
@@ -113,7 +114,7 @@ export const PersonalRecordsCard: React.FC<PersonalRecordsCardProps> = React.mem
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     placeholder="Buscar ejercicio..."
-                    className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] py-2 pl-9 pr-3 text-sm outline-hidden focus:border-[var(--blue)] transition-colors"
+                    className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] py-2 pl-9 pr-3 text-sm outline-none focus:border-[#4F46E5] dark:focus:border-[#A5A0FF] focus-visible:ring-2 focus-visible:ring-indigo-400/35 transition-colors"
                   />
                   <span className="absolute left-3 top-2.5 text-[var(--text-faint)]">
                     <AppIcon name="search" className="h-4 w-4" />
@@ -123,9 +124,10 @@ export const PersonalRecordsCard: React.FC<PersonalRecordsCardProps> = React.mem
                 <button
                   type="button"
                   onClick={() => setIsExpanded(false)}
-                  className="text-xs font-semibold text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer self-end sm:self-auto"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--text-soft)] hover:text-[var(--text)] cursor-pointer self-end sm:self-auto outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 rounded-lg px-2 py-1"
                 >
-                  Cerrar filtros ↑
+                  <span>Cerrar filtros</span>
+                  <AppIcon name="chevronUp" className="h-3.5 w-3.5 shrink-0" />
                 </button>
               </div>
 
@@ -134,9 +136,9 @@ export const PersonalRecordsCard: React.FC<PersonalRecordsCardProps> = React.mem
                 <button
                   type="button"
                   onClick={() => setSelectedMuscle('Todos')}
-                  className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                  className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 ${
                     selectedMuscle === 'Todos'
-                      ? 'bg-[var(--blue)] text-white shadow-2xs'
+                      ? 'bg-[#4F46E5] text-white shadow-2xs'
                       : 'bg-[var(--surface-muted)] text-[var(--text-soft)] hover:text-[var(--text)]'
                   }`}
                 >
@@ -150,9 +152,9 @@ export const PersonalRecordsCard: React.FC<PersonalRecordsCardProps> = React.mem
                       key={group}
                       type="button"
                       onClick={() => setSelectedMuscle(group)}
-                      className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                      className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 ${
                         selectedMuscle === group
-                          ? 'bg-[var(--blue)] text-white shadow-2xs'
+                          ? 'bg-[#4F46E5] text-white shadow-2xs'
                           : 'bg-[var(--surface-muted)] text-[var(--text-soft)] hover:text-[var(--text)]'
                       }`}
                     >
@@ -179,12 +181,12 @@ export const PersonalRecordsCard: React.FC<PersonalRecordsCardProps> = React.mem
                     type="button"
                     key={item.key}
                     onClick={() => onSelectExercise?.({ exerciseId: item.exerciseId, exerciseName: item.name })}
-                    className={`w-full text-left rounded-2xl border bg-[var(--card-subtle)] p-3.5 sm:p-4 space-y-2 transition ${
+                    className={`w-full text-left rounded-2xl border bg-[var(--card-subtle)] p-3.5 sm:p-4 space-y-2 transition outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 ${
                       onSelectExercise
-                        ? 'cursor-pointer hover:border-[var(--blue)] hover:bg-[var(--card)] shadow-2xs'
+                        ? 'cursor-pointer hover:border-[#4F46E5]/55 hover:bg-[var(--card)] shadow-2xs'
                         : 'hover:border-[var(--border-hover)]'
                     } ${
-                      isTop3 ? 'border-[var(--blue)]/30' : 'border-[var(--border)]'
+                      isTop3 ? 'border-indigo-500/25' : 'border-[var(--border)]'
                     }`}
                     title={onSelectExercise ? `Ver ficha e historial de ${item.name}` : undefined}
                   >
@@ -213,7 +215,7 @@ export const PersonalRecordsCard: React.FC<PersonalRecordsCardProps> = React.mem
                         </span>
                       </div>
                       {item.est1RM > 0 && (
-                        <span className="text-[11px] font-bold text-[var(--blue)] bg-[var(--blue-soft)] border border-[var(--blue)]/20 px-2 py-0.5 rounded-lg">
+                        <span className="text-[11px] font-bold text-[#4F46E5] dark:text-[#A5A0FF] bg-indigo-500/12 border border-indigo-500/20 px-2 py-0.5 rounded-lg">
                           ~{item.est1RM} kg 1RM
                         </span>
                       )}
@@ -229,9 +231,10 @@ export const PersonalRecordsCard: React.FC<PersonalRecordsCardProps> = React.mem
               <button
                 type="button"
                 onClick={() => setIsExpanded(true)}
-                className="text-xs font-semibold text-[var(--text-soft)] hover:text-[var(--blue)] transition cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--text-soft)] hover:text-[#4F46E5] dark:hover:text-[#A5A0FF] transition cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 rounded-lg px-2 py-1"
               >
-                Ver los {totalPRs - 6} ejercicios restantes y buscador →
+                <span>Ver los {totalPRs - 6} ejercicios restantes y buscador</span>
+                <AppIcon name="arrowRight" className="h-3.5 w-3.5 shrink-0" />
               </button>
             </div>
           )}
