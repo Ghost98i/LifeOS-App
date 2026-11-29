@@ -59,6 +59,7 @@ import appletConfig from '../../firebase-applet-config.json';
 import { captureDurableCommercial, recoverDurableCommercial, validateDurableCommercial } from './commercialDurable';
 import type { CommercialPilotSnapshot } from './commercialPilot';
 import { connectFirestoreEmulator } from 'firebase/firestore';
+import { compactGymSyncMetadata } from './gymSync';
 
 export type CloudSyncStatus =
   | 'unavailable'
@@ -70,6 +71,54 @@ export type CloudSyncStatus =
   | 'locked'
   | 'conflict'
   | 'error';
+
+/** Explicit error thrown ONLY when an E2EE-protected operation lacks an unlocked session key. */
+export class VaultLockedSyncError extends Error {
+  constructor(message = 'Desbloqueá la sesión para sincronizar') {
+    super(message);
+    this.name = 'VaultLockedSyncError';
+  }
+}
+
+/**
+ * Classifies whether a sync error is a genuine vault-lock error requiring the user's
+ * vault password / recovery key. Operational errors (size, quota, network, validation,
+ * rules) MUST NEVER return true — and if the vault is already unlocked, ALWAYS returns false.
+ */
+export function isVaultLockSyncError(error: unknown, isVaultUnlocked = false): boolean {
+  if (isVaultUnlocked) return false;
+  if (error instanceof VaultLockedSyncError) return true;
+  const message = typeof error === 'string'
+    ? error
+    : (error instanceof Error ? error.message : '');
+  if (!message) return false;
+  const normalized = message.toLowerCase();
+  return (
+    normalized.includes('desbloqueá la sesión') ||
+    normalized.includes('desbloqueá el cifrado') ||
+    normalized.includes('desbloqueá tus datos')
+  );
+}
+
+/**
+ * Determines whether the UI should render the red vault-locked banner.
+ * Guarantees that operational write failures NEVER hijack the UI into a vault password loop.
+ */
+export function shouldShowVaultLockBanner(params: {
+  syncStatus: CloudSyncStatus;
+  syncErrorMessage: string | null;
+  isVaultUnlocked: boolean;
+}): boolean {
+  const { syncStatus, syncErrorMessage, isVaultUnlocked } = params;
+  if (isVaultUnlocked) return false;
+  if (syncStatus === 'locked') {
+    return !syncErrorMessage || isVaultLockSyncError(syncErrorMessage, false);
+  }
+  if (syncStatus === 'error') {
+    return isVaultLockSyncError(syncErrorMessage, false);
+  }
+  return false;
+}
 
 /** A remote acknowledgement cannot confirm newer local work still waiting to upload. */
 export function cloudStatusWithLocalChanges(remote: CloudSyncStatus, local: {
@@ -83,6 +132,19 @@ export function cloudStatusWithLocalChanges(remote: CloudSyncStatus, local: {
 
 export const GYM_CHUNK_SIZE = 10;
 export const GYM_METRICS_CHUNK_SIZE = 1000;
+/** Target uncompressed byte cap per gym document/chunk (leaves generous headroom below Firestore's 1 MiB cap). */
+export const GYM_TARGET_CHUNK_RAW_BYTES = 250 * 1024;
+/** Hard post-encryption serialized byte cap per Firestore document (well below 1 MiB = 1,048,576 bytes). */
+export const GYM_MAX_DOC_ENCODED_BYTES = 700 * 1024;
+/** Legacy unchunkable raw payload guard threshold. */
+export const GYM_MAX_PRIMARY_RAW_BYTES = 900 * 1024;
+
+export interface GymChunkManifest {
+  v: 1;
+  historyCount: number;
+  weightCount: number;
+  measurementCount: number;
+}
 
 export interface SplitGymResult {
   primaryGym: Record<string, unknown>;
@@ -91,44 +153,165 @@ export interface SplitGymResult {
   measurementChunks: any[][];
 }
 
-export function splitGymData(gymData: Record<string, unknown>): SplitGymResult {
-  const sessions = Array.isArray(gymData.sessions) ? gymData.sessions : [];
-  const weights = Array.isArray(gymData.weight) ? gymData.weight : [];
-  const measurements = Array.isArray(gymData.measurements) ? gymData.measurements : [];
+export interface SplitGymOptions {
+  includeManifest?: boolean;
+  targetRawBytes?: number;
+}
 
-  const sessionChunks = divideSessions(sessions);
-  const primarySessions = sessionChunks[0] || [];
-  const historyChunks = sessionChunks.slice(1);
+export function measureUtf8Bytes(str: string): number {
+  return typeof Buffer !== 'undefined'
+    ? Buffer.byteLength(str, 'utf8')
+    : new TextEncoder().encode(str).length;
+}
 
-  let primaryWeights = weights;
-  let weightChunks: any[][] = [];
-  if (weights.length > GYM_METRICS_CHUNK_SIZE) {
-    const wChunks: any[][] = [];
-    for (let i = 0; i < weights.length; i += GYM_METRICS_CHUNK_SIZE) {
-      wChunks.push(weights.slice(i, i + GYM_METRICS_CHUNK_SIZE));
+export function measureSerializedBytes(value: unknown): number {
+  const serialized = JSON.stringify(value);
+  if (typeof serialized !== 'string') return 0;
+  return measureUtf8Bytes(serialized);
+}
+
+function divideArrayByCountAndBytes<T>(
+  items: T[],
+  maxCount: number,
+  maxRawBytes: number,
+  propName: string
+): T[][] {
+  if (!Array.isArray(items) || items.length === 0) {
+    return [[]];
+  }
+  const chunks: T[][] = [];
+  let current: T[] = [];
+  let currentBytes = measureUtf8Bytes(`{"${propName}":[]}`);
+
+  for (const item of items) {
+    const itemBytes = measureSerializedBytes(item) + 1;
+    if (
+      current.length > 0 &&
+      (current.length >= maxCount || currentBytes + itemBytes > maxRawBytes)
+    ) {
+      chunks.push(current);
+      current = [];
+      currentBytes = measureUtf8Bytes(`{"${propName}":[]}`);
     }
-    primaryWeights = wChunks[0] || [];
-    weightChunks = wChunks.slice(1);
+    current.push(item);
+    currentBytes += itemBytes;
   }
 
-  let primaryMeasurements = measurements;
-  let measurementChunks: any[][] = [];
-  if (measurements.length > GYM_METRICS_CHUNK_SIZE) {
-    const mChunks: any[][] = [];
-    for (let i = 0; i < measurements.length; i += GYM_METRICS_CHUNK_SIZE) {
-      mChunks.push(measurements.slice(i, i + GYM_METRICS_CHUNK_SIZE));
-    }
-    primaryMeasurements = mChunks[0] || [];
-    measurementChunks = mChunks.slice(1);
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks.length > 0 ? chunks : [[]];
+}
+
+function isWrappedGymModulePayload(gymData: Record<string, unknown>): boolean {
+  return Boolean(
+    gymData &&
+    typeof gymData.gym === 'object' &&
+    gymData.gym !== null &&
+    !Array.isArray(gymData.gym) &&
+    !Array.isArray(gymData.sessions)
+  );
+}
+
+export function splitGymData(
+  gymData: Record<string, unknown>,
+  options?: SplitGymOptions
+): SplitGymResult {
+  const targetRawBytes = options?.targetRawBytes ?? GYM_TARGET_CHUNK_RAW_BYTES;
+  const wrapped = isWrappedGymModulePayload(gymData);
+  const innerSource = wrapped
+    ? { ...(gymData.gym as Record<string, unknown>) }
+    : { ...gymData };
+
+  delete innerSource._gymChunks;
+
+  const sessions = Array.isArray(innerSource.sessions) ? innerSource.sessions : [];
+  const weights = Array.isArray(innerSource.weight) ? innerSource.weight : [];
+  const measurements = Array.isArray(innerSource.measurements) ? innerSource.measurements : [];
+
+  // Compact unbounded _sync metadata on wrapped module payloads so primaryGym never bloats
+  if (wrapped && innerSource._sync) {
+    const compacted = compactGymSyncMetadata({
+      sessions: sessions as LifeOSState['gym']['sessions'],
+      _sync: innerSource._sync as LifeOSState['gym']['_sync'],
+    });
+    if (compacted) innerSource._sync = compacted;
+    else delete innerSource._sync;
   }
 
-  return {
-    primaryGym: {
-      ...gymData,
+  const sessionChunks = divideArrayByCountAndBytes(sessions, GYM_CHUNK_SIZE, targetRawBytes, 'sessions');
+  let primarySessions = sessionChunks[0] || [];
+  let historyChunks = sessionChunks.slice(1);
+
+  const weightAllChunks = divideArrayByCountAndBytes(weights, GYM_METRICS_CHUNK_SIZE, targetRawBytes, 'weight');
+  let primaryWeights = weightAllChunks[0] || [];
+  let weightChunks = weightAllChunks.slice(1);
+
+  const measurementAllChunks = divideArrayByCountAndBytes(measurements, GYM_METRICS_CHUNK_SIZE, targetRawBytes, 'measurements');
+  let primaryMeasurements = measurementAllChunks[0] || [];
+  let measurementChunks = measurementAllChunks.slice(1);
+
+  const buildPrimary = (): Record<string, unknown> => {
+    const inner: Record<string, unknown> = {
+      ...innerSource,
       sessions: primarySessions,
       weight: primaryWeights,
       measurements: primaryMeasurements,
-    },
+    };
+    const hasChunks = historyChunks.length > 0 || weightChunks.length > 0 || measurementChunks.length > 0;
+    if (wrapped && (hasChunks || options?.includeManifest)) {
+      const manifest: GymChunkManifest = {
+        v: 1,
+        historyCount: historyChunks.length,
+        weightCount: weightChunks.length,
+        measurementCount: measurementChunks.length,
+      };
+      inner._gymChunks = manifest;
+    }
+    return wrapped ? { ...gymData, gym: inner } : inner;
+  };
+
+  // Ensure primaryGym (including routines, settings, compacted _sync, weights, measurements)
+  // stays within targetRawBytes by moving excess primary items into chunks if needed.
+  if (wrapped) {
+    let candidate = buildPrimary();
+    if (measureSerializedBytes(candidate) > targetRawBytes && primarySessions.length > 0) {
+      const overflowSessions: any[] = [];
+      while (primarySessions.length > 0 && measureSerializedBytes(candidate) > targetRawBytes) {
+        overflowSessions.unshift(primarySessions[primarySessions.length - 1]);
+        primarySessions = primarySessions.slice(0, -1);
+        const repacked = divideArrayByCountAndBytes(
+          [...overflowSessions, ...historyChunks.flat()],
+          GYM_CHUNK_SIZE,
+          targetRawBytes,
+          'sessions'
+        );
+        historyChunks = repacked[0]?.length ? repacked : [];
+        candidate = buildPrimary();
+      }
+    }
+    if (measureSerializedBytes(candidate) > targetRawBytes && primaryWeights.length > 0) {
+      const repacked = divideArrayByCountAndBytes(weights, GYM_METRICS_CHUNK_SIZE, targetRawBytes, 'weight');
+      primaryWeights = [];
+      weightChunks = repacked[0]?.length ? repacked : [];
+      candidate = buildPrimary();
+    }
+    if (measureSerializedBytes(candidate) > targetRawBytes && primaryMeasurements.length > 0) {
+      const repacked = divideArrayByCountAndBytes(measurements, GYM_METRICS_CHUNK_SIZE, targetRawBytes, 'measurements');
+      primaryMeasurements = [];
+      measurementChunks = repacked[0]?.length ? repacked : [];
+      candidate = buildPrimary();
+    }
+    return {
+      primaryGym: candidate,
+      historyChunks,
+      weightChunks,
+      measurementChunks,
+    };
+  }
+
+  return {
+    primaryGym: buildPrimary(),
     historyChunks,
     weightChunks,
     measurementChunks,
@@ -136,8 +319,8 @@ export function splitGymData(gymData: Record<string, unknown>): SplitGymResult {
 }
 
 /**
- * Divides an array of gym sessions into chunks of GYM_CHUNK_SIZE (25).
- * - Index 0: Most recent sessions (up to 25) destined for primary document 'lifeosModules/gym'.
+ * Divides an array of gym sessions into chunks of GYM_CHUNK_SIZE (10).
+ * - Index 0: Most recent sessions (up to 10) destined for primary document 'lifeosModules/gym'.
  * - Index 1..N: Older chunks destined for 'lifeosModules/gym_history_chunk_0', '_1', etc.
  * Invariant: divideSessions(sessions).flat() === sessions.
  */
@@ -175,6 +358,127 @@ export function setTransactionRunnerForTesting(runner: ((db: Firestore, updateFu
   transactionRunnerForTesting = runner;
 }
 
+export interface PreparedGymChunkEntry {
+  docId: string;
+  storageKey: string;
+  chunkHash: string;
+  payload: Record<string, unknown>;
+  encodedBytes: number;
+}
+
+/**
+ * Encodes gym chunks and guarantees that EVERY single Firestore chunk document
+ * stays strictly below `GYM_MAX_DOC_ENCODED_BYTES` (700 KB) AFTER serialization & E2EE encryption.
+ * If an incompressible chunk exceeds the post-encryption cap and has >1 item, it splits dynamically.
+ */
+export async function prepareEncodedGymChunks(
+  userId: string,
+  chunks: any[][],
+  sessionKey: CryptoKey | null,
+  deviceId: string,
+  clientUpdatedAt: number,
+  propName: 'sessions' | 'weight' | 'measurements' = 'sessions',
+  prefix: string = 'gym_history_chunk'
+): Promise<{ finalChunks: any[][]; entries: PreparedGymChunkEntry[] }> {
+  const queue: any[][] = chunks.filter((c) => Array.isArray(c) && c.length > 0).map((c) => [...c]);
+  const finalChunks: any[][] = [];
+  const entries: PreparedGymChunkEntry[] = [];
+
+  let cursor = 0;
+  while (cursor < queue.length) {
+    if (isCloudSyncSuspended()) {
+      return { finalChunks, entries };
+    }
+    const items = queue[cursor];
+    const chunkIndex = finalChunks.length;
+    const chunkDocId = `${prefix}_${chunkIndex}`;
+    const chunkContent = { [propName]: items };
+    const cleanChunk = cleanForFirestore(chunkContent);
+    const chunkSerialized = JSON.stringify(cleanChunk);
+    const chunkHash = hashString(chunkSerialized);
+    const storageKey = prefix === 'gym_history_chunk'
+      ? `lifeos_gym_chunk_hash_${userId}_${chunkIndex}`
+      : `lifeos_${prefix}_hash_${userId}_${chunkIndex}`;
+
+    const { data: chunkEnvelope, isEncrypted } = await encodeCloudModuleData(
+      cleanChunk,
+      chunkDocId,
+      userId,
+      sessionKey
+    );
+
+    const payloadWithoutServerTs = {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      syncProtocolVersion: isEncrypted ? CURRENT_SYNC_PROTOCOL_VERSION : 1,
+      isEncrypted: Boolean(isEncrypted),
+      module: chunkDocId,
+      data: chunkEnvelope,
+      revision: `${clientUpdatedAt + chunkIndex + 1}-${deviceId}-${uid()}`,
+      deviceId,
+      clientUpdatedAt: clientUpdatedAt + chunkIndex + 1,
+    };
+
+    const encodedBytes = measureSerializedBytes(payloadWithoutServerTs);
+    if (encodedBytes > GYM_MAX_DOC_ENCODED_BYTES) {
+      if (items.length > 1) {
+        const mid = Math.ceil(items.length / 2);
+        queue.splice(cursor, 1, items.slice(0, mid), items.slice(mid));
+        continue;
+      }
+      throw new Error(
+        `Un registro individual de gimnasio (${chunkDocId}) supera el límite seguro de sincronización en la nube (${Math.round(encodedBytes / 1024)} KB).`
+      );
+    }
+
+    finalChunks.push(items);
+    entries.push({
+      docId: chunkDocId,
+      storageKey,
+      chunkHash,
+      encodedBytes,
+      payload: {
+        ...payloadWithoutServerTs,
+        updatedAt: serverTimestamp(),
+      },
+    });
+    cursor += 1;
+  }
+
+  return { finalChunks, entries };
+}
+
+export async function persistPreparedGymChunks(
+  userId: string,
+  entries: PreparedGymChunkEntry[],
+  db: Firestore
+): Promise<void> {
+  for (const entry of entries) {
+    if (isCloudSyncSuspended()) {
+      return;
+    }
+    const prevHash = typeof localStorage !== 'undefined' ? localStorage.getItem(entry.storageKey) : null;
+    if (prevHash === entry.chunkHash) {
+      continue;
+    }
+    try {
+      if (isCloudSyncSuspended()) {
+        return;
+      }
+      if (chunkWriterForTesting) {
+        await chunkWriterForTesting(entry.docId, entry.payload);
+      } else {
+        await setDoc(doc(modulesCollection(userId, db), entry.docId), entry.payload);
+      }
+      if (!isCloudSyncSuspended() && typeof localStorage !== 'undefined') {
+        localStorage.setItem(entry.storageKey, entry.chunkHash);
+      }
+    } catch (err) {
+      console.error(`Error persistiendo ${entry.docId}:`, err);
+      throw err;
+    }
+  }
+}
+
 export async function persistGymHistoryChunks(
   userId: string,
   chunks: any[][],
@@ -185,64 +489,262 @@ export async function persistGymHistoryChunks(
   propName: 'sessions' | 'weight' | 'measurements' = 'sessions',
   prefix: string = 'gym_history_chunk'
 ): Promise<void> {
-  for (let i = 0; i < chunks.length; i++) {
-    if (isCloudSyncSuspended()) {
-      return;
-    }
-    const chunkSessions = chunks[i];
-    const chunkDocId = `${prefix}_${i}`;
-    const chunkContent = { [propName]: chunkSessions };
-    const chunkSerialized = JSON.stringify(chunkContent);
-    const chunkHash = hashString(chunkSerialized);
-    const storageKey = prefix === 'gym_history_chunk' ? `lifeos_gym_chunk_hash_${userId}_${i}` : `lifeos_${prefix}_hash_${userId}_${i}`;
+  if (isCloudSyncSuspended()) {
+    return;
+  }
+  const { entries } = await prepareEncodedGymChunks(
+    userId,
+    chunks,
+    sessionKey,
+    deviceId,
+    clientUpdatedAt,
+    propName,
+    prefix
+  );
+  await persistPreparedGymChunks(userId, entries, db);
+}
 
-    const prevHash = typeof localStorage !== 'undefined' ? localStorage.getItem(storageKey) : null;
-    if (prevHash === chunkHash) {
-      // Chunk no modificado: omitir re-escritura
-      continue;
-    }
+export interface CloudGymChunkDoc {
+  docId: string;
+  kind: 'history' | 'weight' | 'measurements';
+  index: number;
+  data: unknown;
+  revision: string;
+  isEncrypted?: boolean;
+  syncProtocolVersion?: number;
+}
 
-    const { data: chunkEnvelope, isEncrypted } = await encodeCloudModuleData(
-      cleanForFirestore(chunkContent),
-      chunkDocId,
-      userId,
-      sessionKey
-    );
+const GYM_CHUNK_DOC_ID_RE = /^gym_(history|weight|measurements?)_chunk_([0-9]+)$/;
 
-    if (isCloudSyncSuspended()) {
-      return;
-    }
+export function parseGymChunkDocId(
+  docId: string
+): { kind: 'history' | 'weight' | 'measurements'; index: number } | null {
+  const match = GYM_CHUNK_DOC_ID_RE.exec(docId);
+  if (!match) return null;
+  const rawKind = match[1];
+  const index = Number(match[2]);
+  if (!Number.isSafeInteger(index) || index < 0) return null;
+  const kind: 'history' | 'weight' | 'measurements' =
+    rawKind === 'history' ? 'history' : rawKind === 'weight' ? 'weight' : 'measurements';
+  return { kind, index };
+}
 
-    const chunkPayload = {
-      schemaVersion: CURRENT_SCHEMA_VERSION,
-      syncProtocolVersion: isEncrypted ? CURRENT_SYNC_PROTOCOL_VERSION : 1,
-      isEncrypted: Boolean(isEncrypted),
-      module: chunkDocId,
-      data: chunkEnvelope,
-      revision: `${clientUpdatedAt + i + 1}-${deviceId}-${uid()}`,
-      deviceId,
-      clientUpdatedAt: clientUpdatedAt + i + 1,
-      updatedAt: serverTimestamp(),
-    };
+export function isGymChunkDocId(docId: string): boolean {
+  return parseGymChunkDocId(docId) !== null;
+}
 
-    try {
-      if (isCloudSyncSuspended()) {
-        return;
+export type RehydrateGymResult =
+  | { status: 'ok'; data: unknown }
+  | { status: 'locked' }
+  | { status: 'corrupted'; docId: string; reasonCode?: string }
+  | { status: 'incomplete'; missingDocIds: string[] };
+
+function parseGymChunkManifest(gymObj: Record<string, unknown>): GymChunkManifest | null {
+  const raw = gymObj._gymChunks;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const cand = raw as Record<string, unknown>;
+  if (
+    cand.v !== 1 ||
+    !Number.isSafeInteger(cand.historyCount) || Number(cand.historyCount) < 0 ||
+    !Number.isSafeInteger(cand.weightCount) || Number(cand.weightCount) < 0 ||
+    !Number.isSafeInteger(cand.measurementCount) || Number(cand.measurementCount) < 0
+  ) {
+    return null;
+  }
+  return {
+    v: 1,
+    historyCount: Number(cand.historyCount),
+    weightCount: Number(cand.weightCount),
+    measurementCount: Number(cand.measurementCount),
+  };
+}
+
+function mergeUniqueById<T extends { id?: unknown }>(lists: T[][]): T[] {
+  const result: T[] = [];
+  const seen = new Set<string>();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (item && typeof item === 'object' && typeof item.id === 'string' && item.id) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
       }
-      if (chunkWriterForTesting) {
-        await chunkWriterForTesting(chunkDocId, chunkPayload);
-      } else {
-        await setDoc(doc(modulesCollection(userId, db), chunkDocId), chunkPayload);
-      }
-
-      if (!isCloudSyncSuspended() && typeof localStorage !== 'undefined') {
-        localStorage.setItem(storageKey, chunkHash);
-      }
-    } catch (err) {
-      console.error(`Error persistiendo ${chunkDocId}:`, err);
-      throw err;
+      result.push(item);
     }
   }
+  return result;
+}
+
+function mergeUniqueByDate<T extends { date?: unknown }>(lists: T[][]): T[] {
+  const result: T[] = [];
+  const seen = new Set<string>();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (item && typeof item === 'object' && typeof item.date === 'string' && item.date) {
+        if (seen.has(item.date)) continue;
+        seen.add(item.date);
+      }
+      result.push(item);
+    }
+  }
+  return result;
+}
+
+/**
+ * Reassembles a full `gym` module payload from its primary head document + encrypted/plaintext chunks.
+ * - Backward compatible with legacy inline accounts (no `_gymChunks`, no chunk docs).
+ * - Backward compatible with legacy chunked accounts (no `_gymChunks`, existing `gym_history_chunk_*`).
+ * - Manifest-exact for chunked accounts (`_gymChunks` ignores stale trailing chunks when sessions were deleted).
+ */
+export async function rehydrateGymModuleFromChunks(
+  decodedGymModuleData: unknown,
+  chunkDocs: CloudGymChunkDoc[],
+  userId: string,
+  sessionKey: CryptoKey | null | undefined,
+  missingChunkFetcher?: (docId: string) => Promise<CloudGymChunkDoc | null>
+): Promise<RehydrateGymResult> {
+  if (!decodedGymModuleData || typeof decodedGymModuleData !== 'object' || Array.isArray(decodedGymModuleData)) {
+    return { status: 'ok', data: decodedGymModuleData };
+  }
+  const moduleRecord = decodedGymModuleData as Record<string, unknown>;
+  const rawGym = moduleRecord.gym;
+  if (!rawGym || typeof rawGym !== 'object' || Array.isArray(rawGym)) {
+    return { status: 'ok', data: decodedGymModuleData };
+  }
+
+  const gymObj = { ...(rawGym as Record<string, unknown>) };
+  const manifest = parseGymChunkManifest(gymObj);
+  delete gymObj._gymChunks;
+
+  const byDocId = new Map<string, CloudGymChunkDoc>();
+  for (const docItem of chunkDocs) {
+    byDocId.set(docItem.docId, docItem);
+  }
+
+  const selectChunks = async (
+    kind: 'history' | 'weight' | 'measurements',
+    expectedCount: number | null,
+    docIdCandidates: (idx: number) => string[]
+  ): Promise<
+    | { ok: true; items: any[][] }
+    | { ok: false; result: RehydrateGymResult }
+  > => {
+    const selectedDocs: CloudGymChunkDoc[] = [];
+    if (expectedCount !== null) {
+      const missing: string[] = [];
+      for (let idx = 0; idx < expectedCount; idx++) {
+        const candidates = docIdCandidates(idx);
+        let found: CloudGymChunkDoc | null = null;
+        for (const id of candidates) {
+          const hit = byDocId.get(id);
+          if (hit) {
+            found = hit;
+            break;
+          }
+        }
+        if (!found && missingChunkFetcher) {
+          for (const id of candidates) {
+            try {
+              const fetched = await missingChunkFetcher(id);
+              if (fetched) {
+                found = fetched;
+                byDocId.set(fetched.docId, fetched);
+                break;
+              }
+            } catch {
+              // keep trying fallback candidate
+            }
+          }
+        }
+        if (!found) {
+          missing.push(candidates[0]);
+        } else {
+          selectedDocs.push(found);
+        }
+      }
+      if (missing.length > 0) {
+        return { ok: false, result: { status: 'incomplete', missingDocIds: missing } };
+      }
+    } else {
+      const legacyDocs = chunkDocs
+        .filter((d) => d.kind === kind)
+        .sort((a, b) => a.index - b.index);
+      selectedDocs.push(...legacyDocs);
+    }
+
+    const decodedLists: any[][] = [];
+    const propName = kind === 'history' ? 'sessions' : kind === 'weight' ? 'weight' : 'measurements';
+    for (const chunkDoc of selectedDocs) {
+      if (chunkDoc.isEncrypted && !sessionKey) {
+        return { ok: false, result: { status: 'locked' } };
+      }
+      const decoded = await decodeCloudModuleData(chunkDoc.data, chunkDoc.docId, userId, sessionKey);
+      if (decoded.mode === 'locked') {
+        return { ok: false, result: { status: 'locked' } };
+      }
+      if (decoded.mode === 'corrupted') {
+        return {
+          ok: false,
+          result: { status: 'corrupted', docId: chunkDoc.docId, reasonCode: decoded.reasonCode },
+        };
+      }
+      const rawContent = decoded.data as Record<string, unknown> | unknown[];
+      const arr = Array.isArray(rawContent)
+        ? rawContent
+        : (rawContent && Array.isArray(rawContent[propName]) ? (rawContent[propName] as unknown[]) : []);
+      decodedLists.push(arr);
+    }
+
+    return { ok: true, items: decodedLists };
+  };
+
+  if (!manifest && chunkDocs.length === 0) {
+    return { status: 'ok', data: { ...moduleRecord, gym: gymObj } };
+  }
+
+  const historyRes = await selectChunks(
+    'history',
+    manifest ? manifest.historyCount : null,
+    (idx) => [`gym_history_chunk_${idx}`]
+  );
+  if (historyRes.ok === false) return historyRes.result;
+
+  const weightRes = await selectChunks(
+    'weight',
+    manifest ? manifest.weightCount : null,
+    (idx) => [`gym_weight_chunk_${idx}`]
+  );
+  if (weightRes.ok === false) return weightRes.result;
+
+  const measurementRes = await selectChunks(
+    'measurements',
+    manifest ? manifest.measurementCount : null,
+    (idx) => [`gym_measurements_chunk_${idx}`, `gym_measurement_chunk_${idx}`]
+  );
+  if (measurementRes.ok === false) return measurementRes.result;
+
+  const primarySessions = Array.isArray(gymObj.sessions) ? gymObj.sessions : [];
+  const primaryWeights = Array.isArray(gymObj.weight) ? gymObj.weight : [];
+  const primaryMeasurements = Array.isArray(gymObj.measurements) ? gymObj.measurements : [];
+
+  gymObj.sessions = historyRes.items.length > 0
+    ? mergeUniqueById([primarySessions, ...historyRes.items])
+    : primarySessions;
+  gymObj.weight = weightRes.items.length > 0
+    ? mergeUniqueByDate([primaryWeights, ...weightRes.items])
+    : primaryWeights;
+  gymObj.measurements = measurementRes.items.length > 0
+    ? mergeUniqueByDate([primaryMeasurements, ...measurementRes.items])
+    : primaryMeasurements;
+
+  return {
+    status: 'ok',
+    data: {
+      ...moduleRecord,
+      gym: gymObj,
+    },
+  };
 }
 
 export interface GymHistoryChunkResult {
@@ -314,6 +816,7 @@ export interface CloudModuleHead {
 
 export interface CloudModulesSnapshot {
   heads: CloudModuleHead[];
+  gymChunks?: CloudGymChunkDoc[];
   fromCache: boolean;
   pendingWrites: boolean;
 }
@@ -581,7 +1084,25 @@ export function loadCloudBaselineData(userId: string): Partial<Record<SyncModule
 
 export function saveCloudBaselineData(userId: string, data: Partial<Record<SyncModuleKey, unknown>>): void {
   try {
-    localStorage.setItem(`${BASELINE_DATA_KEY}:${userId}`, JSON.stringify(data));
+    let toStore = data;
+    const rawGymWrapper = data.gym as { gym?: LifeOSState['gym'] } | undefined;
+    if (rawGymWrapper?.gym?._sync) {
+      const compacted = compactGymSyncMetadata(rawGymWrapper.gym, rawGymWrapper.gym._sync);
+      toStore = {
+        ...data,
+        gym: {
+          ...rawGymWrapper,
+          gym: compacted
+            ? { ...rawGymWrapper.gym, _sync: compacted }
+            : (() => {
+                const copy = { ...rawGymWrapper.gym };
+                delete copy._sync;
+                return copy;
+              })(),
+        },
+      };
+    }
+    localStorage.setItem(`${BASELINE_DATA_KEY}:${userId}`, JSON.stringify(toStore));
   } catch {
     // Ignore quota issues
   }
@@ -595,12 +1116,25 @@ export function saveSyncRecoverySnapshot(
   state: LifeOSState,
   storage: Pick<Storage, 'getItem' | 'setItem'> = localStorage
 ): boolean {
+  const key = `${SNAPSHOT_PREFIX}${type}:${userId}`;
   try {
-    const key = `${SNAPSHOT_PREFIX}${type}:${userId}`;
     const serialized = JSON.stringify(state);
     storage.setItem(key, serialized);
     return storage.getItem(key) === serialized;
   } catch {
+    // Retry once without internal gym._sync Lamport metadata (zero user data loss)
+    // in case localStorage quota was tight due to historical sync metadata.
+    if (state?.gym?._sync) {
+      try {
+        const leanGym = { ...state.gym };
+        delete leanGym._sync;
+        const leanSerialized = JSON.stringify({ ...state, gym: leanGym });
+        storage.setItem(key, leanSerialized);
+        return storage.getItem(key) === leanSerialized;
+      } catch {
+        return false;
+      }
+    }
     return false;
   }
 }
@@ -1009,7 +1543,22 @@ export function subscribeCloudModules(
     { includeMetadataChanges: true },
     (snapshot) => {
       const heads: CloudModuleHead[] = [];
+      const gymChunks: CloudGymChunkDoc[] = [];
       for (const moduleDoc of snapshot.docs) {
+        const chunkMeta = parseGymChunkDocId(moduleDoc.id);
+        if (chunkMeta) {
+          const data = moduleDoc.data();
+          gymChunks.push({
+            docId: moduleDoc.id,
+            kind: chunkMeta.kind,
+            index: chunkMeta.index,
+            data: data.data,
+            revision: typeof data.revision === 'string' ? data.revision : '',
+            isEncrypted: Boolean(data.isEncrypted),
+            syncProtocolVersion: typeof data.syncProtocolVersion === 'number' ? data.syncProtocolVersion : 1,
+          });
+          continue;
+        }
         if (!isSyncModuleKey(moduleDoc.id)) continue;
         const data = moduleDoc.data();
         try { assertReadableCloudModule(moduleDoc.id, data); }
@@ -1030,12 +1579,39 @@ export function subscribeCloudModules(
       }
       handlers.onSnapshot({
         heads,
+        gymChunks,
         fromCache: snapshot.metadata.fromCache,
         pendingWrites: snapshot.metadata.hasPendingWrites,
       });
     },
     (error) => handlers.onError(error)
   );
+}
+
+export async function fetchSingleGymChunkDoc(
+  userId: string,
+  docId: string
+): Promise<CloudGymChunkDoc | null> {
+  if (!cloudSyncConfigured) return null;
+  const parsed = parseGymChunkDocId(docId);
+  if (!parsed) return null;
+  try {
+    const db = firestoreDbForTesting ?? services().db;
+    const snap = await getDoc(doc(modulesCollection(userId, db), docId));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      docId,
+      kind: parsed.kind,
+      index: parsed.index,
+      data: data.data,
+      revision: typeof data.revision === 'string' ? data.revision : '',
+      isEncrypted: Boolean(data.isEncrypted),
+      syncProtocolVersion: typeof data.syncProtocolVersion === 'number' ? data.syncProtocolVersion : 1,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function cleanForFirestore<T>(data: T): T {
@@ -1138,6 +1714,7 @@ export async function writeCloudModulesAsync(
 
   const preparedWrites: PreparedCloudWrite[] = [];
   const payloadByModule = new Map<SyncModuleKey, { revision: string; payload: Record<string, unknown> }>();
+  let preparedGymChunkEntries: PreparedGymChunkEntry[] = [];
 
   for (let index = 0; index < modules.length; index++) {
     const module = modules[index];
@@ -1148,7 +1725,29 @@ export async function writeCloudModulesAsync(
     const parentRevision = existing && existing.module === module
       ? existing.parentRevision
       : (baseRevisions[module] || null);
-    const rawData = syncModuleData(state, module) as Record<string, unknown>;
+    let rawData = syncModuleData(state, module) as Record<string, unknown>;
+    if (module === 'gym') {
+      const split = splitGymData(rawData, { includeManifest: true });
+      const [historyPrepared, weightPrepared, measurementPrepared] = await Promise.all([
+        prepareEncodedGymChunks(userId, split.historyChunks, sessionKey, deviceId, clientUpdatedAt, 'sessions', 'gym_history_chunk'),
+        prepareEncodedGymChunks(userId, split.weightChunks, sessionKey, deviceId, clientUpdatedAt, 'weight', 'gym_weight_chunk'),
+        prepareEncodedGymChunks(userId, split.measurementChunks, sessionKey, deviceId, clientUpdatedAt, 'measurements', 'gym_measurements_chunk'),
+      ]);
+      preparedGymChunkEntries = [
+        ...historyPrepared.entries,
+        ...weightPrepared.entries,
+        ...measurementPrepared.entries,
+      ];
+      if (split.primaryGym.gym && typeof split.primaryGym.gym === 'object' && !Array.isArray(split.primaryGym.gym)) {
+        (split.primaryGym.gym as Record<string, unknown>)._gymChunks = {
+          v: 1,
+          historyCount: historyPrepared.finalChunks.length,
+          weightCount: weightPrepared.finalChunks.length,
+          measurementCount: measurementPrepared.finalChunks.length,
+        };
+      }
+      rawData = split.primaryGym;
+    }
     const withTombstones = Object.keys(tombstones).length > 0
       ? { ...rawData, _tombstones: tombstones }
       : rawData;
@@ -1181,6 +1780,9 @@ export async function writeCloudModulesAsync(
 
   const moduleChunks = chunkSyncModulesForTransaction(modules, 5);
   const completion = (async () => {
+    if (preparedGymChunkEntries.length > 0 && !isCloudSyncSuspended()) {
+      await persistPreparedGymChunks(userId, preparedGymChunkEntries, db);
+    }
     for (const chunk of moduleChunks) {
       if (isCloudSyncSuspended()) throw new CloudSyncSuspendedError();
       const batch = writeBatch(db);
@@ -1238,10 +1840,15 @@ export function writeCloudModules(
   const { db } = services();
   const clientUpdatedAt = Date.now();
   const payloadByModule = new Map<SyncModuleKey, { revision: string; payload: Record<string, unknown> }>();
+  let plaintextGymSplit: SplitGymResult | null = null;
   const writes = modules.map((module, index) => {
     const revision = `${clientUpdatedAt + index}-${deviceId}-${uid()}`;
     const parentRevision = baseRevisions[module] || null;
-    const rawData = syncModuleData(state, module) as Record<string, unknown>;
+    let rawData = syncModuleData(state, module) as Record<string, unknown>;
+    if (module === 'gym') {
+      plaintextGymSplit = splitGymData(rawData, { includeManifest: true });
+      rawData = plaintextGymSplit.primaryGym;
+    }
     const withTombstones = Object.keys(tombstones).length > 0
       ? { ...rawData, _tombstones: tombstones }
       : rawData;
@@ -1264,6 +1871,17 @@ export function writeCloudModules(
   });
   const moduleChunks = chunkSyncModulesForTransaction(modules, 5);
   const completion = (async () => {
+    if (plaintextGymSplit && !isCloudSyncSuspended()) {
+      if (plaintextGymSplit.historyChunks.length > 0) {
+        await persistGymHistoryChunks(userId, plaintextGymSplit.historyChunks, db, null, deviceId, clientUpdatedAt, 'sessions', 'gym_history_chunk');
+      }
+      if (plaintextGymSplit.weightChunks.length > 0) {
+        await persistGymHistoryChunks(userId, plaintextGymSplit.weightChunks, db, null, deviceId, clientUpdatedAt, 'weight', 'gym_weight_chunk');
+      }
+      if (plaintextGymSplit.measurementChunks.length > 0) {
+        await persistGymHistoryChunks(userId, plaintextGymSplit.measurementChunks, db, null, deviceId, clientUpdatedAt, 'measurements', 'gym_measurements_chunk');
+      }
+    }
     for (const chunk of moduleChunks) {
       if (isCloudSyncSuspended()) throw new CloudSyncSuspendedError();
       const batch = writeBatch(db);
@@ -1377,16 +1995,13 @@ async function writeCloudModulesGuardedInternal(
   for (const module of modules) {
     let rawData = syncModuleData(state, module) as Record<string, unknown>;
     if (module === 'gym') {
-      const split = splitGymData(rawData);
+      const split = splitGymData(rawData, { includeManifest: true });
       rawData = split.primaryGym;
     }
     const withTombstones = Object.keys(tombstones).length > 0 ? { ...rawData, _tombstones: tombstones } : rawData;
     const cleanData = cleanForFirestore(withTombstones);
-    const serializedData = JSON.stringify(cleanData);
-    const dataSizeBytes = typeof Buffer !== 'undefined'
-      ? Buffer.byteLength(serializedData, 'utf8')
-      : new TextEncoder().encode(serializedData).length;
-    if (dataSizeBytes > 900 * 1024) {
+    const dataSizeBytes = measureSerializedBytes(cleanData);
+    if (dataSizeBytes > GYM_MAX_PRIMARY_RAW_BYTES) {
       throw new Error('La sesión de gimnasio es demasiado grande. Archiva o elimina sesiones antiguas para poder sincronizar.');
     }
   }
@@ -1396,16 +2011,19 @@ async function writeCloudModulesGuardedInternal(
     const db = commercialWriteContext?.db ?? firestoreDbForTesting ?? services().db;
     const sessionKey = isCommercialPilot ? null : migrationKey ?? cryptoSession.getKey(userId);
     if (isCommercialPublication && !isCommercialPilot && !sessionKey)
-      throw new Error('Desbloqueá el cifrado antes de sincronizar Mi negocio.');
+      throw new VaultLockedSyncError('Desbloqueá el cifrado antes de sincronizar Mi negocio.');
     let isEncryptedAccount = false;
     let encryptedModulesList: string[] = [];
     if (!isCommercialPilot) {
       const isTestOrDev = Boolean(
         (typeof import.meta !== 'undefined' && (import.meta as any).env?.DEV === true) ||
-        (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test')
+        (typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || Boolean(process.env?.NODE_TEST_CONTEXT)))
       );
-      if (isTestOrDev && typeof window !== 'undefined' && (window as any).__LIFEOS_SYNTHETIC_CAPABILITY__?.[userId]) {
-        const syntheticCap = (window as any).__LIFEOS_SYNTHETIC_CAPABILITY__[userId];
+      const syntheticCaps = typeof globalThis !== 'undefined'
+        ? (globalThis as any).__LIFEOS_SYNTHETIC_CAPABILITY__
+        : undefined;
+      if (isTestOrDev && syntheticCaps?.[userId]) {
+        const syntheticCap = syntheticCaps[userId];
         isEncryptedAccount = syntheticCap?.encryptionState === 'encrypted';
         if (Array.isArray(syntheticCap?.encryptedModules)) {
           encryptedModulesList = syntheticCap.encryptedModules;
@@ -1427,52 +2045,136 @@ async function writeCloudModulesGuardedInternal(
     }
 
     if (isEncryptedAccount && !sessionKey) {
-      throw new Error('Desbloqueá la sesión para sincronizar');
+      throw new VaultLockedSyncError('Desbloqueá la sesión para sincronizar');
     }
     if (!sessionKey && modules.includes('gym') && encryptedModulesList.includes('gym')) {
-      throw new Error('Desbloqueá la sesión para sincronizar');
+      throw new VaultLockedSyncError('Desbloqueá la sesión para sincronizar');
     }
 
     const clientUpdatedAt = Date.now();
 
     // Encryption and IDs are prepared once, outside the retryable transaction callback.
-    let gymHistoryChunksToPersist: any[][] = [];
-    let gymWeightChunksToPersist: any[][] = [];
-    let gymMeasurementChunksToPersist: any[][] = [];
+    let gymChunkEntriesToPersist: PreparedGymChunkEntry[] = [];
+    let unsplitGymForFallback: Record<string, unknown> | null = null;
     const payloads = await Promise.all(modules.map(async (module, index) => {
       const revision = `${clientUpdatedAt + index}-${deviceId}-${uid()}`;
       const parentRevision = baseRevisions[module] || null;
-      let rawData = syncModuleData(state, module) as Record<string, unknown>;
+      const rawData = syncModuleData(state, module) as Record<string, unknown>;
 
       if (module === 'gym') {
-        const split = splitGymData(rawData);
-        rawData = split.primaryGym;
-        gymHistoryChunksToPersist = split.historyChunks;
-        gymWeightChunksToPersist = split.weightChunks;
-        gymMeasurementChunksToPersist = split.measurementChunks;
+        unsplitGymForFallback = rawData;
+        const split = splitGymData(rawData, { includeManifest: true });
+        let historyPrepared = await prepareEncodedGymChunks(
+          userId, split.historyChunks, sessionKey, deviceId, clientUpdatedAt, 'sessions', 'gym_history_chunk'
+        );
+        const weightPrepared = await prepareEncodedGymChunks(
+          userId, split.weightChunks, sessionKey, deviceId, clientUpdatedAt, 'weight', 'gym_weight_chunk'
+        );
+        const measurementPrepared = await prepareEncodedGymChunks(
+          userId, split.measurementChunks, sessionKey, deviceId, clientUpdatedAt, 'measurements', 'gym_measurements_chunk'
+        );
+
+        let primaryGymCandidate = split.primaryGym;
+        const updateManifest = (target: Record<string, unknown>, histCount: number) => {
+          if (target.gym && typeof target.gym === 'object' && !Array.isArray(target.gym)) {
+            (target.gym as Record<string, unknown>)._gymChunks = {
+              v: 1,
+              historyCount: histCount,
+              weightCount: weightPrepared.finalChunks.length,
+              measurementCount: measurementPrepared.finalChunks.length,
+            };
+          }
+        };
+        updateManifest(primaryGymCandidate, historyPrepared.finalChunks.length);
+
+        const buildPrimaryPayload = async (candidate: Record<string, unknown>) => {
+          const withTomb = Object.keys(tombstones).length > 0 ? { ...candidate, _tombstones: tombstones } : candidate;
+          const cleaned = cleanForFirestore(withTomb);
+          if (measureSerializedBytes(cleaned) > GYM_MAX_PRIMARY_RAW_BYTES) {
+            throw new Error('La sesión de gimnasio es demasiado grande. Archiva o elimina sesiones antiguas para poder sincronizar.');
+          }
+          const encoded = await encodeCloudModuleData(cleaned, module, userId, sessionKey);
+          const docNoTs = {
+            schemaVersion: Math.round(Number(state.schemaVersion || CURRENT_SCHEMA_VERSION)),
+            syncProtocolVersion: encoded.isEncrypted ? CURRENT_SYNC_PROTOCOL_VERSION : 1,
+            isEncrypted: Boolean(encoded.isEncrypted),
+            module,
+            data: encoded.data,
+            revision,
+            parentRevision: parentRevision ?? null,
+            deviceId,
+            clientUpdatedAt: clientUpdatedAt + index,
+          };
+          return { encoded, docNoTs, encodedBytes: measureSerializedBytes(docNoTs) };
+        };
+
+        let primaryAttempt = await buildPrimaryPayload(primaryGymCandidate);
+        // If post-encryption primary gym exceeds GYM_MAX_DOC_ENCODED_BYTES, offload remaining primary sessions into chunks.
+        if (
+          primaryAttempt.encodedBytes > GYM_MAX_DOC_ENCODED_BYTES &&
+          primaryGymCandidate.gym &&
+          typeof primaryGymCandidate.gym === 'object' &&
+          !Array.isArray(primaryGymCandidate.gym) &&
+          Array.isArray((primaryGymCandidate.gym as Record<string, unknown>).sessions) &&
+          ((primaryGymCandidate.gym as Record<string, unknown>).sessions as unknown[]).length > 0
+        ) {
+          const innerGym = { ...(primaryGymCandidate.gym as Record<string, unknown>) };
+          const remainingPrimarySessions = innerGym.sessions as any[];
+          innerGym.sessions = [];
+          const allOverflowSessions = [...remainingPrimarySessions, ...split.historyChunks.flat()];
+          const repackedHistory = divideArrayByCountAndBytes(
+            allOverflowSessions,
+            GYM_CHUNK_SIZE,
+            GYM_TARGET_CHUNK_RAW_BYTES,
+            'sessions'
+          ).filter((c) => c.length > 0);
+          historyPrepared = await prepareEncodedGymChunks(
+            userId, repackedHistory, sessionKey, deviceId, clientUpdatedAt, 'sessions', 'gym_history_chunk'
+          );
+          primaryGymCandidate = { ...primaryGymCandidate, gym: innerGym };
+          updateManifest(primaryGymCandidate, historyPrepared.finalChunks.length);
+          primaryAttempt = await buildPrimaryPayload(primaryGymCandidate);
+        }
+
+        if (primaryAttempt.encodedBytes > GYM_MAX_DOC_ENCODED_BYTES) {
+          throw new Error('La sesión de gimnasio es demasiado grande. Archiva o elimina sesiones antiguas para poder sincronizar.');
+        }
+
+        if (isEncryptedAccount || encryptedModulesList.includes('gym')) {
+          if (!primaryAttempt.encoded.isEncrypted || !isCryptoEnvelope(primaryAttempt.encoded.data)) {
+            if (!sessionKey) {
+              throw new VaultLockedSyncError('Desbloqueá la sesión para sincronizar');
+            }
+            throw new Error('El módulo gym debe enviarse cifrado con un CryptoEnvelope válido.');
+          }
+        }
+
+        gymChunkEntriesToPersist = [
+          ...historyPrepared.entries,
+          ...weightPrepared.entries,
+          ...measurementPrepared.entries,
+        ];
+
+        return {
+          module,
+          revision,
+          parentRevision,
+          payload: {
+            ...primaryAttempt.docNoTs,
+            updatedAt: serverTimestamp(),
+          },
+        };
       }
 
       const withTombstones = Object.keys(tombstones).length > 0 ? { ...rawData, _tombstones: tombstones } : rawData;
       const cleanData = cleanForFirestore(withTombstones);
 
-      const serializedData = JSON.stringify(cleanData);
-      const dataSizeBytes = typeof Buffer !== 'undefined'
-        ? Buffer.byteLength(serializedData, 'utf8')
-        : new TextEncoder().encode(serializedData).length;
-      if (dataSizeBytes > 900 * 1024) {
+      const dataSizeBytes = measureSerializedBytes(cleanData);
+      if (dataSizeBytes > GYM_MAX_PRIMARY_RAW_BYTES) {
         throw new Error('La sesión de gimnasio es demasiado grande. Archiva o elimina sesiones antiguas para poder sincronizar.');
       }
 
       const { data, isEncrypted } = await encodeCloudModuleData(cleanData, module, userId, sessionKey);
-
-      if (module === 'gym' && (isEncryptedAccount || encryptedModulesList.includes('gym'))) {
-        if (!isEncrypted || !isCryptoEnvelope(data)) {
-          if (!sessionKey) {
-            throw new Error('Desbloqueá la sesión para sincronizar');
-          }
-          throw new Error('El módulo gym debe enviarse cifrado con un CryptoEnvelope válido.');
-        }
-      }
 
       return { module, revision, parentRevision, payload: {
         schemaVersion: Math.round(Number(state.schemaVersion || CURRENT_SCHEMA_VERSION)),
@@ -1580,30 +2282,53 @@ async function writeCloudModulesGuardedInternal(
       }
     };
 
+    const persistChunksOrFallback = async (): Promise<void> => {
+      if (gymChunkEntriesToPersist.length === 0 || isCloudSyncSuspended()) return;
+      try {
+        await persistPreparedGymChunks(userId, gymChunkEntriesToPersist, db);
+      } catch (chunkErr) {
+        console.error('Error persistiendo fragmentos de gimnasio antes de confirmar gym:', chunkErr);
+        // If full unsplit gym fits safely in a single Firestore doc, commit unsplit so ZERO data is lost
+        // and transient archive chunk failures do not block syncing small histories.
+        const gymEntry = payloadByModule.get('gym');
+        if (gymEntry && unsplitGymForFallback) {
+          const withTomb = Object.keys(tombstones).length > 0
+            ? { ...unsplitGymForFallback, _tombstones: tombstones }
+            : unsplitGymForFallback;
+          const cleanUnsplit = cleanForFirestore(withTomb);
+          if (measureSerializedBytes(cleanUnsplit) <= GYM_MAX_PRIMARY_RAW_BYTES) {
+            const encodedUnsplit = await encodeCloudModuleData(cleanUnsplit, 'gym', userId, sessionKey);
+            const fallbackNoTs = {
+              schemaVersion: Math.round(Number(state.schemaVersion || CURRENT_SCHEMA_VERSION)),
+              syncProtocolVersion: encodedUnsplit.isEncrypted ? CURRENT_SYNC_PROTOCOL_VERSION : 1,
+              isEncrypted: Boolean(encodedUnsplit.isEncrypted),
+              module: 'gym' as const,
+              data: encodedUnsplit.data,
+              revision: gymEntry.revision,
+              parentRevision: gymEntry.parentRevision ?? null,
+              deviceId,
+              clientUpdatedAt: (gymEntry.payload as Record<string, unknown>).clientUpdatedAt,
+            };
+            if (measureSerializedBytes(fallbackNoTs) <= GYM_MAX_DOC_ENCODED_BYTES) {
+              gymEntry.payload = {
+                ...fallbackNoTs,
+                updatedAt: serverTimestamp(),
+              } as typeof gymEntry.payload;
+              return;
+            }
+          }
+        }
+        throw new Error(
+          'No se pudieron guardar los fragmentos del historial de gimnasio. Tus datos siguen seguros en este dispositivo; reintentá la sincronización.'
+        );
+      }
+    };
+
     const completion = (async () => {
       try {
+        // Persist chunks BEFORE committing lifeosModules/gym so readers/onSnapshot never observe a manifest pointing to unwritten chunks.
+        await persistChunksOrFallback();
         await executeAll();
-        if (gymHistoryChunksToPersist.length > 0 && !isCloudSyncSuspended()) {
-          try {
-            await persistGymHistoryChunks(userId, gymHistoryChunksToPersist, db, sessionKey, deviceId, clientUpdatedAt, 'sessions', 'gym_history_chunk');
-          } catch (chunkErr) {
-            console.error('Error persistiendo chunks históricos de gimnasio tras commit exitoso de gym:', chunkErr);
-          }
-        }
-        if (gymWeightChunksToPersist.length > 0 && !isCloudSyncSuspended()) {
-          try {
-            await persistGymHistoryChunks(userId, gymWeightChunksToPersist, db, sessionKey, deviceId, clientUpdatedAt, 'weight', 'gym_weight_chunk');
-          } catch (chunkErr) {
-            console.error('Error persistiendo chunks de peso tras commit exitoso de gym:', chunkErr);
-          }
-        }
-        if (gymMeasurementChunksToPersist.length > 0 && !isCloudSyncSuspended()) {
-          try {
-            await persistGymHistoryChunks(userId, gymMeasurementChunksToPersist, db, sessionKey, deviceId, clientUpdatedAt, 'measurements', 'gym_measurements_chunk');
-          } catch (chunkErr) {
-            console.error('Error persistiendo chunks de medidas tras commit exitoso de gym:', chunkErr);
-          }
-        }
       } catch (err) {
         if (err instanceof CloudSyncSuspendedError || isCloudSyncSuspended()) {
           throw err;
@@ -1625,28 +2350,8 @@ async function writeCloudModulesGuardedInternal(
               // Ignorar fallo de lectura
             }
           }
+          await persistChunksOrFallback();
           await executeAll();
-          if (gymHistoryChunksToPersist.length > 0) {
-            try {
-              await persistGymHistoryChunks(userId, gymHistoryChunksToPersist, db, sessionKey, deviceId, clientUpdatedAt, 'sessions', 'gym_history_chunk');
-            } catch (chunkErr) {
-              console.error('Error persistiendo chunks históricos de gimnasio tras retry con healed revisions:', chunkErr);
-            }
-          }
-          if (gymWeightChunksToPersist.length > 0) {
-            try {
-              await persistGymHistoryChunks(userId, gymWeightChunksToPersist, db, sessionKey, deviceId, clientUpdatedAt, 'weight', 'gym_weight_chunk');
-            } catch (chunkErr) {
-              console.error('Error persistiendo chunks de peso tras retry con healed revisions:', chunkErr);
-            }
-          }
-          if (gymMeasurementChunksToPersist.length > 0) {
-            try {
-              await persistGymHistoryChunks(userId, gymMeasurementChunksToPersist, db, sessionKey, deviceId, clientUpdatedAt, 'measurements', 'gym_measurements_chunk');
-            } catch (chunkErr) {
-              console.error('Error persistiendo chunks de medidas tras retry con healed revisions:', chunkErr);
-            }
-          }
           return;
         }
         throw err;
@@ -2041,8 +2746,24 @@ export async function fetchFreshCloudModules(
   const lockedModules: SyncModuleKey[] = [];
   const corruptedModules: SyncModuleKey[] = [];
   const tombstones: Record<string, number> = {};
+  const gymChunkDocs: CloudGymChunkDoc[] = [];
+  let rawDecodedGym: unknown = undefined;
 
   for (const moduleDoc of snapshot.docs) {
+    const chunkMeta = parseGymChunkDocId(moduleDoc.id);
+    if (chunkMeta) {
+      const docData = moduleDoc.data();
+      gymChunkDocs.push({
+        docId: moduleDoc.id,
+        kind: chunkMeta.kind,
+        index: chunkMeta.index,
+        data: docData.data,
+        revision: typeof docData.revision === 'string' ? docData.revision : '',
+        isEncrypted: Boolean(docData.isEncrypted),
+        syncProtocolVersion: typeof docData.syncProtocolVersion === 'number' ? docData.syncProtocolVersion : 1,
+      });
+      continue;
+    }
     if (!isSyncModuleKey(moduleDoc.id)) continue;
     const module = moduleDoc.id;
     const docData = moduleDoc.data();
@@ -2064,7 +2785,30 @@ export async function fetchFreshCloudModules(
       for (const [id, timestamp] of Object.entries(markers || {})) {
         if (Number.isFinite(timestamp) && timestamp > (tombstones[id] || 0)) tombstones[id] = timestamp;
       }
-      moduleData[module] = extractPureModuleData(decodeRes.data);
+      if (module === 'gym') {
+        rawDecodedGym = decodeRes.data;
+      } else {
+        moduleData[module] = extractPureModuleData(decodeRes.data);
+      }
+    }
+  }
+
+  if (rawDecodedGym !== undefined) {
+    const rehydrated = await rehydrateGymModuleFromChunks(
+      rawDecodedGym,
+      gymChunkDocs,
+      userId,
+      activeKey,
+      (docId) => fetchSingleGymChunkDoc(userId, docId)
+    );
+    if (rehydrated.status === 'locked') {
+      if (!lockedModules.includes('gym')) lockedModules.push('gym');
+    } else if (rehydrated.status === 'corrupted') {
+      if (!corruptedModules.includes('gym')) corruptedModules.push('gym');
+    } else if (rehydrated.status === 'incomplete') {
+      if (!corruptedModules.includes('gym')) corruptedModules.push('gym');
+    } else {
+      moduleData.gym = extractPureModuleData(rehydrated.data);
     }
   }
 
