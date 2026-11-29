@@ -1,5 +1,6 @@
 import type { LifeOSState } from '../types';
 import { defaultState, hasMeaningfulData, normalizeStoredState } from './storage';
+import { compactGymSyncMetadata } from './gymSync';
 import { mergeModuleData, mergeModuleDataWithConflicts, detectModuleConflicts } from './syncMerge';
 
 export const SYNC_MODULES = [
@@ -82,6 +83,11 @@ export function syncModuleData(state: LifeOSState, module: SyncModuleKey): unkno
     case 'gym': {
       const syncedGym = { ...state.gym };
       delete syncedGym.activeTimer;
+      if (syncedGym._sync) {
+        const compacted = compactGymSyncMetadata(syncedGym, syncedGym._sync);
+        if (compacted) syncedGym._sync = compacted;
+        else delete syncedGym._sync;
+      }
       return { gym: syncedGym };
     }
     case 'study': {
@@ -110,12 +116,45 @@ function stableStringify(value: unknown): string {
 }
 
 export function extractPureModuleData(data: unknown): unknown {
-  if (data && typeof data === 'object' && !Array.isArray(data) && '_tombstones' in data) {
-    const copy = { ...(data as Record<string, unknown>) };
-    delete copy._tombstones;
-    return copy;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return data;
   }
-  return data;
+  const record = data as Record<string, unknown>;
+  const hasTombstones = '_tombstones' in record;
+  const hasTopChunks = '_gymChunks' in record;
+  const rawGym = record.gym;
+  const gymObj = rawGym && typeof rawGym === 'object' && !Array.isArray(rawGym)
+    ? (rawGym as Record<string, unknown>)
+    : null;
+  const hasGymChunks = Boolean(gymObj && '_gymChunks' in gymObj);
+  const gymNeedsCompact = Boolean(
+    gymObj &&
+    gymObj._sync &&
+    Array.isArray(gymObj.sessions) &&
+    gymObj.sessions.length > 15
+  );
+
+  if (!hasTombstones && !hasTopChunks && !hasGymChunks && !gymNeedsCompact) {
+    return data;
+  }
+
+  const copy: Record<string, unknown> = { ...record };
+  if (hasTombstones) delete copy._tombstones;
+  if (hasTopChunks) delete copy._gymChunks;
+  if (gymObj && (hasGymChunks || gymNeedsCompact)) {
+    const cleanGym: Record<string, unknown> = { ...gymObj };
+    delete cleanGym._gymChunks;
+    if (gymNeedsCompact) {
+      const compacted = compactGymSyncMetadata({
+        sessions: cleanGym.sessions as LifeOSState['gym']['sessions'],
+        _sync: cleanGym._sync as LifeOSState['gym']['_sync'],
+      });
+      if (compacted) cleanGym._sync = compacted;
+      else delete cleanGym._sync;
+    }
+    copy.gym = cleanGym;
+  }
+  return copy;
 }
 
 export function syncDataFingerprint(data: unknown): string {
