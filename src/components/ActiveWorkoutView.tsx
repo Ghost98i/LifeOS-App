@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check } from 'lucide-react';
+import { Check, GripVertical, SlidersHorizontal } from 'lucide-react';
 import type { ExerciseEquipment, GymActiveTimer, GymSession, GymSet, MuscleGroup } from '../types';
 import { EXERCISE_EQUIPMENT_OPTIONS, inferExerciseEquipment, inferMuscleGroup } from '../lib/gymMigration';
 import {
@@ -9,11 +9,11 @@ import {
   isExerciseCompleted,
 } from '../lib/gymFlows';
 import {
-  getProgressiveOverloadSuggestion,
   isProgressingOverPrevious,
-  type ExerciseGhostSet,
   type ExerciseMetricTarget,
 } from '../lib/gymMetrics';
+import { calculatePlatesForWeight, formatPlateWeight } from '../lib/gymPlates';
+import { usePointerVerticalReorder } from '../hooks/usePointerVerticalReorder';
 import type { WakeLockStatus } from '../lib/wakeLock';
 import { AppIcon } from './AppIcon';
 import { CompletionCheck } from './ui/CompletionCheck';
@@ -29,13 +29,14 @@ interface PreviousSetReference {
   reps: number;
 }
 
-interface AddExercisePayload {
+export interface AddExercisePayload {
   name: string;
   muscleGroup: MuscleGroup;
   equipment: ExerciseEquipment;
   barWeight: number;
   initialWeight: number;
   initialReps: number;
+  insertPosition?: 'after_current' | 'end';
 }
 
 export interface ActiveWorkoutViewProps {
@@ -45,12 +46,15 @@ export interface ActiveWorkoutViewProps {
   previousSet?: PreviousSetReference | null;
   previousSessionBest?: string | null;
   previousGhostSets?: Array<{ weight: number; reps: number; type?: 'normal' | 'warmup' }> | null;
+  availablePlates?: readonly number[];
+  configuredRestSeconds?: number | null;
   wakeLockStatus?: WakeLockStatus;
   completionMotion?: { setKey: string; nonce: number } | null;
   restTimer?: React.ReactNode;
   activeTimer?: GymActiveTimer | null;
   showQuickRestAdjustments?: boolean;
   exerciseSuggestions: string[];
+  hasOrderDiffFromTemplate?: boolean;
   onSelectExercise: (exerciseIndex: number) => void;
   onSelectSet: (setIndex: number) => void;
   onAdjustWeight: (delta: number) => void;
@@ -63,6 +67,8 @@ export interface ActiveWorkoutViewProps {
   onDeleteSet: (exerciseIndex: number, setIndex: number) => void;
   onAddExercise: (payload: AddExercisePayload) => boolean | void;
   onDeleteExercise: (exerciseIndex: number) => void;
+  onReorderExercise?: (fromIndex: number, toIndex: number) => void;
+  onSaveOrderToTemplate?: () => void;
   onUpdateEquipment: (exerciseIndex: number, equipment: ExerciseEquipment, barWeight?: number) => void;
   onUpdateBarWeight: (exerciseIndex: number, barWeight: number) => void;
   onPropagateExercise: (
@@ -101,16 +107,24 @@ function setProgress(session: GymSession) {
   );
 }
 
-function plateDescription(equipment: ExerciseEquipment, weight: number, barWeight: number) {
-  if (equipment === 'barra' && barWeight > 0) {
-    const perSide = Math.max(0, (weight - barWeight) / 2);
-    return `${perSide} kg por lado · barra de ${barWeight} kg`;
-  }
-  if (equipment === 'mancuerna') return `Mancuerna de ${weight} kg`;
-  if (equipment === 'polea') return `Polea · ${weight} kg`;
-  if (equipment === 'maquina') return `Máquina · ${weight} kg`;
-  if (equipment === 'corporal') return weight > 0 ? `Peso corporal + ${weight} kg` : 'Peso corporal';
-  return `${weight} kg`;
+function formatRestDuration(seconds: number | null | undefined): string {
+  if (seconds === null) return 'Sin pausa';
+  const safe = typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds) : 120;
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatProgressDelta(
+  currentSet: GymSet | undefined,
+  previousSet: PreviousSetReference | null | undefined
+): string | null {
+  if (!currentSet || !previousSet) return null;
+  const weightDiff = Math.round(((Number(currentSet.weight) || 0) - previousSet.weight) * 100) / 100;
+  if (weightDiff > 0) return `+${formatPlateWeight(weightDiff)} kg`;
+  const repsDiff = Math.round((Number(currentSet.reps) || 0) - previousSet.reps);
+  if (repsDiff > 0) return `+${repsDiff} reps`;
+  return null;
 }
 
 const RING_RADIUS = 45;
@@ -123,11 +137,14 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
   previousSet,
   previousSessionBest,
   previousGhostSets,
+  availablePlates,
+  configuredRestSeconds,
   wakeLockStatus,
   restTimer,
   activeTimer,
   showQuickRestAdjustments = true,
   exerciseSuggestions,
+  hasOrderDiffFromTemplate = false,
   onSelectExercise,
   onSelectSet,
   onAdjustWeight,
@@ -138,6 +155,8 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
   onDeleteSet,
   onAddExercise,
   onDeleteExercise,
+  onReorderExercise,
+  onSaveOrderToTemplate,
   onUpdateEquipment,
   onUpdateBarWeight,
   onPropagateExercise,
@@ -164,7 +183,11 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
   const [newExerciseBar, setNewExerciseBar] = useState(20);
   const [newExerciseWeight, setNewExerciseWeight] = useState(40);
   const [newExerciseReps, setNewExerciseReps] = useState(10);
+  const [newExerciseInsertPosition, setNewExerciseInsertPosition] = useState<'after_current' | 'end'>('after_current');
   const [isReviewingPreviousSet, setIsReviewingPreviousSet] = useState(false);
+  const [isExerciseListOpen, setIsExerciseListOpen] = useState<boolean>(() =>
+    typeof window === 'undefined' ? true : window.innerWidth >= 1024
+  );
 
   const safeExerciseIndex = Math.max(0, Math.min(exerciseIndex, session.exercises.length - 1));
   const exercise = session.exercises[safeExerciseIndex];
@@ -182,31 +205,33 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
   const visualEquipment = exercise?.equipment || (exercise?.barWeight && exercise.barWeight > 0 ? 'barra' : undefined);
   const barWeight = exercise?.barWeight ?? (equipment === 'barra' ? 20 : 0);
   const sessionTitle = session.weekLabel?.trim() || 'Entrenamiento activo';
-  const overloadSuggestion = useMemo(
-    () =>
-      getProgressiveOverloadSuggestion({
-        previousSet: previousSet
-          ? { setIndex: safeSetIndex, weight: previousSet.weight, reps: previousSet.reps }
-          : null,
-        previousGhostSets: previousGhostSets
-          ? (previousGhostSets.map((s, idx) => ({
-              setIndex: idx,
-              weight: s.weight,
-              reps: s.reps,
-              type: s.type,
-            })) as ExerciseGhostSet[])
-          : null,
-        equipment,
-        currentSetType: currentSet?.type,
-      }),
-    [previousSet, safeSetIndex, previousGhostSets, equipment, currentSet?.type]
-  );
   const isProgressing = currentSet
     ? isProgressingOverPrevious(
         currentSet,
         previousSet ? { setIndex: safeSetIndex, weight: previousSet.weight, reps: previousSet.reps } : null
       )
     : false;
+  const progressDeltaLabel = isProgressing ? formatProgressDelta(currentSet, previousSet) : null;
+
+  const livePlateBreakdown = useMemo(() => {
+    if (equipment !== 'barra' || !currentSet) return null;
+    return calculatePlatesForWeight(Number(currentSet.weight) || 0, barWeight, availablePlates);
+  }, [equipment, currentSet, barWeight, availablePlates]);
+
+  const effectiveConfiguredRestSeconds = useMemo(() => {
+    if (configuredRestSeconds !== undefined) return configuredRestSeconds;
+    if (exercise?.restSecondsMode === 'disabled' || exercise?.timerEnabled === false) return null;
+    if (typeof exercise?.restSeconds === 'number' && exercise.restSeconds > 0) return exercise.restSeconds;
+    return 120;
+  }, [configuredRestSeconds, exercise]);
+
+  const sessionListReorder = usePointerVerticalReorder({
+    itemCount: session.exercises.length,
+    disabled: !onReorderExercise || session.exercises.length <= 1,
+    onReorder: (from, to) => onReorderExercise?.(from, to),
+  });
+
+  const canChooseInsertPosition = session.exercises.length > 0 && safeExerciseIndex < session.exercises.length - 1;
 
   // Precision countdown + positive overtime clock derived directly from endsAt timestamp
   const isPaused = Boolean(activeTimer?.pausedAt);
@@ -289,6 +314,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
       barWeight: newExerciseEquipment === 'barra' ? newExerciseBar : 0,
       initialWeight: newExerciseWeight,
       initialReps: newExerciseReps,
+      insertPosition: canChooseInsertPosition ? newExerciseInsertPosition : 'end',
     });
     if (saved === false) return;
     setNewExerciseName('');
@@ -471,8 +497,8 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
               {progress.completed}/{progress.total} series realizadas
             </span>
           </div>
-          <p className="mt-1 text-xs text-[var(--text-faint)]">
-            Iniciado {session.startedAt || 'hoy'} · Volumen efectivo: {getPerformedGymVolume(session).toLocaleString('es-UY')} kg (sin aproximaciones)
+          <p className="mt-1 text-xs text-[var(--text-faint)] tabular-nums">
+            Iniciado {session.startedAt || 'hoy'} · Volumen: {getPerformedGymVolume(session).toLocaleString('es-UY')} kg
           </p>
         </div>
 
@@ -684,18 +710,6 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                 </div>
 
                 <div className="c-header-tools">
-                  {equipment === 'barra' && currentSet && (
-                    <button
-                      type="button"
-                      className="c-tool-btn min-h-11"
-                      onClick={() => onOpenCalculator(safeExerciseIndex, safeSetIndex, Number(currentSet.weight) || 40, barWeight)}
-                      title="Calculadora gráfica de discos de barra"
-                      aria-label="Calcular discos"
-                    >
-                      <AppIcon name="dumbbell" className="h-3.5 w-3.5" />
-                      <span className="hidden sm:inline">Discos</span>
-                    </button>
-                  )}
                   <button
                     type="button"
                     className="c-tool-btn min-h-11"
@@ -770,7 +784,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onAddSet(safeExerciseIndex)}
-                  className="c-set-pill min-h-11 border-dashed border-[var(--border-strong)] text-[var(--text-soft)] hover:text-[var(--text)] hover:border-[#4F46E5]"
+                  className="c-set-pill c-set-pill-add min-h-11 min-w-[52px] shrink-0 border-dashed border-[var(--border-strong)] text-[var(--text-soft)] hover:text-[var(--text)] hover:border-[#4F46E5]"
                   title="Agregar serie a este ejercicio"
                   aria-label="Agregar serie"
                 >
@@ -783,13 +797,11 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
             <div className={`c-stage-card c-logging-phase ${isRestPhaseActive && !isOvertime ? 'is-rest-hidden-mobile hidden lg:flex' : ''}`}>
                 {currentSet ? (
                   <>
-                    <p className="c-set-position">Serie {safeSetIndex + 1} de {sets.length}<span>{currentSet.completed ? 'Registrada' : 'Por registrar'}</span></p>
                     <div className="c-load-grid">
                       {/* Columna de Peso */}
                       <div className="c-load-col">
                         <div className="c-load-label-row">
-                          <span className="c-load-label">Peso total</span>
-                          <span className="c-load-unit">kg</span>
+                          <span className="c-load-label">Peso (kg)</span>
                         </div>
                         <input
                           aria-label="Peso en kilogramos"
@@ -824,8 +836,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                       {/* Columna de Repeticiones */}
                       <div className="c-load-col">
                         <div className="c-load-label-row">
-                          <span className="c-load-label">Repeticiones</span>
-                          <span className="c-load-unit">reps</span>
+                          <span className="c-load-label">Reps</span>
                         </div>
                         <input
                           aria-label="Repeticiones"
@@ -858,60 +869,86 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Barra Contextual de Carga & Referencia Previa */}
-                    <div className="c-load-context-row">
-                      <span className="c-context-plate-desc" title={plateDescription(equipment, Number(currentSet.weight) || 0, barWeight)}>
-                        {plateDescription(equipment, Number(currentSet.weight) || 0, barWeight)}
-                      </span>
-                      {previousSet ? (
-                        <>
-                          <div className="c-prev-best-pill">
-                          <span>
-                            Última vez · serie {safeSetIndex + 1}: <strong>{previousSet.weight} kg × {previousSet.reps}</strong>
-                            {previousSessionBest && <span className="c-previous-best">Mejor serie efectiva de esa sesión: {previousSessionBest}</span>}
+                    {/* Tira viva de discos debajo de Peso (kg) — solo ejercicios con barra */}
+                    {equipment === 'barra' && livePlateBreakdown && (
+                      <button
+                        type="button"
+                        data-live-plate-strip="true"
+                        onClick={() => onOpenCalculator(safeExerciseIndex, safeSetIndex, Number(currentSet.weight) || 40, barWeight)}
+                        aria-label={`Discos en barra: barra de ${barWeight} kg, ${formatPlateWeight(livePlateBreakdown.perSideKg)} kg por lado. Abrir calculadora de discos`}
+                        className="c-live-plate-strip min-h-11 w-full flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--card-subtle)] px-3 py-2 text-left transition-colors hover:border-[#4F46E5]/55 hover:bg-[var(--surface-muted)] cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                      >
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                          <span className="text-xs font-semibold tabular-nums text-[var(--text)] whitespace-nowrap">
+                            Barra {barWeight} kg · {formatPlateWeight(livePlateBreakdown.perSideKg)} kg/lado
                           </span>
-                            <span className="c-copy-link-wrap shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => onUpdateCurrentSet({ weight: previousSet.weight, reps: previousSet.reps })}
-                                className="c-copy-link min-h-11"
-                                title="Copiar valores de la sesión anterior"
-                              >
-                                Copiar
-                              </button>
-                            </span>
-                          </div>
-                          {overloadSuggestion && !currentSet.completed && (
-                            Number(currentSet.weight) === overloadSuggestion.weight && Number(currentSet.reps) === overloadSuggestion.reps ? (
-                              <div className="c-overload-pill is-applied">
-                                <span>
-                                  Meta progresiva activa: <strong>{overloadSuggestion.weight} kg × {overloadSuggestion.reps}</strong> ({overloadSuggestion.deltaLabel})
-                                </span>
-                              </div>
-                            ) : isProgressing ? (
-                              <div className="c-overload-pill is-applied">
-                                <span>Superando última marca en esta serie</span>
-                              </div>
-                            ) : (
-                              <div className="c-overload-pill">
-                                <span>
-                                  Sobrecarga sugerida: <strong>{overloadSuggestion.weight} kg × {overloadSuggestion.reps}</strong> ({overloadSuggestion.deltaLabel})
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => onUpdateCurrentSet({ weight: overloadSuggestion.weight, reps: overloadSuggestion.reps })}
-                                  className="c-copy-link min-h-11"
-                                  title={overloadSuggestion.reason}
+                          {livePlateBreakdown.plates.length > 0 ? (
+                            <span className="inline-flex flex-wrap items-center gap-1" data-live-plate-chips="true">
+                              {livePlateBreakdown.plates.map((plate) => (
+                                <span
+                                  key={plate.kg}
+                                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-[var(--text)]"
                                 >
-                                  Progresar
-                                </button>
-                              </div>
-                            )
+                                  <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${plate.dotClass}`} />
+                                  <span>{plate.count > 1 ? `${plate.count}×` : ''}{formatPlateWeight(plate.kg)}</span>
+                                </span>
+                              ))}
+                              {livePlateBreakdown.remainder > 0 && (
+                                <span className="inline-flex items-center rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+                                  +{formatPlateWeight(livePlateBreakdown.remainder)}
+                                </span>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] font-medium text-[var(--text-soft)]">
+                              {livePlateBreakdown.barTooHeavy ? 'Menor a la barra' : 'Solo barra'}
+                            </span>
                           )}
-                        </>
-                      ) : (
-                        <span className="text-xs text-[var(--text-soft)]">Sin referencia para esta serie.{previousSessionBest && <span className="c-previous-best">Mejor serie efectiva de esa sesión: {previousSessionBest}</span>}</span>
-                      )}
+                        </div>
+                        <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--text-soft)]" aria-hidden="true" />
+                      </button>
+                    )}
+
+                    {/* Referencia previa compacta en una sola fila */}
+                    <div className="c-load-context-row" data-previous-reference-row="true">
+                      <div className="c-prev-best-pill">
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-soft)]">
+                          {previousSet ? (
+                            <span className="tabular-nums">
+                              Ant: <strong className="font-semibold text-[var(--text)]">{previousSet.weight} kg × {previousSet.reps}</strong>
+                              {previousSessionBest && (
+                                <>
+                                  {' · '}Mejor: <strong className="font-semibold text-[var(--text)]">{previousSessionBest}</strong>
+                                </>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="tabular-nums">
+                              Sin referencia para esta serie
+                              {previousSessionBest && (
+                                <>
+                                  {' · '}Mejor: <strong className="font-semibold text-[var(--text)]">{previousSessionBest}</strong>
+                                </>
+                              )}
+                            </span>
+                          )}
+                          {progressDeltaLabel && (
+                            <span className="inline-flex items-center rounded-md border border-emerald-500/25 bg-emerald-500/12 px-1.5 py-0.5 text-[11px] font-bold tabular-nums text-emerald-700 dark:text-emerald-300">
+                              {progressDeltaLabel}
+                            </span>
+                          )}
+                        </div>
+                        {previousSet && (
+                          <button
+                            type="button"
+                            onClick={() => onUpdateCurrentSet({ weight: previousSet.weight, reps: previousSet.reps })}
+                            className="c-copy-link min-h-11 shrink-0"
+                            title="Copiar valores de la sesión anterior"
+                          >
+                            Copiar
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {/* Botón Primario Dominante */}
@@ -1106,8 +1143,8 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--gym-visual-soft)] text-[var(--gym-visual-accent)]">
                     <AppIcon name="clock" className="h-5 w-5" />
                   </span>
-                  <p className="text-xs font-medium text-[var(--text-soft)]">
-                    Descanso listo · sin temporizador activo
+                  <p className="text-xs font-semibold tabular-nums text-[var(--text)]">
+                    Descanso · {formatRestDuration(effectiveConfiguredRestSeconds)}
                   </p>
                 </div>
                 {onOpenSettings && (
@@ -1124,10 +1161,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
             ) : null}
             <div className="gym-session-summary rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 shadow-xs">
               <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-bold text-[var(--text)]">Resumen de la sesión</h3>
-                  <p className="text-xs text-[var(--text-soft)]">{progress.completed} de {progress.total} series realizadas</p>
-                </div>
+                <h3 className="text-sm font-bold text-[var(--text)]">Resumen de la sesión</h3>
                 {nextPendingExercise ? (
                   <button
                     type="button"
@@ -1150,56 +1184,116 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                 </p>
               )}
 
-              <details className="group mt-3 border-t border-[var(--border)] pt-3">
-                <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between text-sm font-semibold text-[var(--text)]">
+              <div className="mt-3 border-t border-[var(--border)] pt-2" data-session-exercise-list="true">
+                <button
+                  type="button"
+                  aria-expanded={isExerciseListOpen}
+                  onClick={() => setIsExerciseListOpen((prev) => !prev)}
+                  className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-1 text-left text-sm font-semibold text-[var(--text)] outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                >
                   <span>Lista de ejercicios ({completedExercisesCount}/{session.exercises.length} completados)</span>
-                  <AppIcon name="chevronDown" className="h-4 w-4 transition-transform group-open:rotate-180" />
-                </summary>
-                <div className="mt-1 max-h-64 space-y-1 overflow-y-auto">
-                  {session.exercises.map((item, index) => {
-                    const done = item.sets?.filter((set) => set.completed).length || 0;
-                    const total = item.sets?.length || 0;
-                    const isDoneExercise = total > 0 && isExerciseCompleted(item);
-                    const isCurrent = index === safeExerciseIndex;
-                    return (
-                      <button
-                        key={item.id || `${item.name}-outline-${index}`}
-                        type="button"
-                        onClick={() => selectExercise(index)}
-                        aria-current={isCurrent ? 'step' : undefined}
-                        aria-label={`${index + 1}. ${item.name}, ${done} de ${total} series, ${isDoneExercise ? 'completado' : 'pendiente'}`}
-                        data-exercise-status={isDoneExercise ? 'completed' : 'pending'}
-                        className={`group flex min-h-[44px] min-w-[44px] w-full items-center justify-between gap-2 rounded-xl px-3 text-left text-sm transition-colors ${
-                          isCurrent
-                            ? 'bg-[#4F46E5]/12 font-semibold text-[#4F46E5] dark:bg-[#4F46E5]/18 dark:text-indigo-300'
-                            : isDoneExercise
-                              ? 'text-[var(--text)] hover:bg-[var(--surface-muted)]'
-                              : 'text-[var(--text-soft)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)]'
-                        }`}
-                      >
-                        <span className="flex min-w-0 items-center gap-2.5">
-                          <CompletionCheck checked={isDoneExercise} size="sm" />
-                          <span className={`min-w-0 break-words ${isDoneExercise ? 'opacity-60 line-through decoration-slate-400/60' : ''}`}>
-                            {index + 1}. {item.name}
-                          </span>
-                        </span>
-                        <span className="flex shrink-0 items-center gap-1.5">
-                          <span
-                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                              isDoneExercise
-                                ? 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
-                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  <AppIcon
+                    name="chevronDown"
+                    className={`h-4 w-4 shrink-0 text-[var(--text-soft)] transition-transform ${isExerciseListOpen ? 'rotate-180' : ''}`}
+                  />
+                </button>
+                {isExerciseListOpen && (
+                  <div className="mt-1 space-y-1">
+                    <div className="max-h-72 space-y-1 overflow-y-auto pr-0.5">
+                      {session.exercises.map((item, index) => {
+                        const done = item.sets?.filter((set) => set.completed).length || 0;
+                        const total = item.sets?.length || 0;
+                        const isDoneExercise = total > 0 && isExerciseCompleted(item);
+                        const isCurrent = index === safeExerciseIndex;
+                        const itemReorderProps = sessionListReorder.getItemProps(index);
+                        const isDraggingRow = itemReorderProps['data-dragging'] === 'true';
+                        const dropPosition = itemReorderProps['data-drop-position'];
+                        return (
+                          <div
+                            key={item.id || `${item.name}-outline-${index}`}
+                            {...itemReorderProps}
+                            className={`relative flex items-center gap-1 rounded-xl border transition-all ${
+                              isDraggingRow
+                                ? 'border-[#4F46E5] bg-[var(--card)] ring-2 ring-[#4F46E5]/30 shadow-lg scale-[1.01]'
+                                : isCurrent
+                                  ? 'border-[#4F46E5]/30 bg-[#4F46E5]/10 dark:bg-[#4F46E5]/16'
+                                  : 'border-transparent hover:bg-[var(--surface-muted)]'
                             }`}
                           >
-                            {isDoneExercise ? 'Listo' : 'Pendiente'}
-                          </span>
-                          <span className="tabular-nums text-xs">{done}/{total}</span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </details>
+                            {dropPosition === 'before' && (
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute -top-0.5 inset-x-2 h-0.5 rounded-full bg-[#4F46E5]"
+                              />
+                            )}
+                            {dropPosition === 'after' && (
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute -bottom-0.5 inset-x-2 h-0.5 rounded-full bg-[#4F46E5]"
+                              />
+                            )}
+                            {onReorderExercise && session.exercises.length > 1 && (
+                              <button
+                                {...sessionListReorder.getHandleProps(index, item.name)}
+                                className="flex min-h-11 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--text-faint)] hover:text-[var(--text)] cursor-grab active:cursor-grabbing outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                              >
+                                <GripVertical className="h-4 w-4" aria-hidden="true" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => selectExercise(index)}
+                              aria-current={isCurrent ? 'step' : undefined}
+                              aria-label={`${index + 1}. ${item.name}, ${done} de ${total} series, ${isDoneExercise ? 'completado' : 'pendiente'}`}
+                              data-exercise-status={isDoneExercise ? 'completed' : 'pending'}
+                              className={`group flex min-h-[44px] min-w-[44px] flex-1 items-center justify-between gap-2 rounded-xl pr-2.5 ${onReorderExercise && session.exercises.length > 1 ? 'pl-1' : 'pl-2.5'} text-left text-sm transition-colors cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${
+                                isCurrent
+                                  ? 'font-semibold text-[#4F46E5] dark:text-indigo-300'
+                                  : isDoneExercise
+                                    ? 'text-[var(--text)]'
+                                    : 'text-[var(--text-soft)] hover:text-[var(--text)]'
+                              }`}
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                <CompletionCheck checked={isDoneExercise} size="sm" />
+                                <span className={`min-w-0 break-words ${isDoneExercise ? 'opacity-60 line-through decoration-slate-400/60' : ''}`}>
+                                  {index + 1}. {item.name}
+                                </span>
+                              </span>
+                              <span className="flex shrink-0 items-center gap-1.5">
+                                <span
+                                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                                    isDoneExercise
+                                      ? 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
+                                      : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {isDoneExercise ? 'Listo' : 'Pendiente'}
+                                </span>
+                                <span className="tabular-nums text-xs">{done}/{total}</span>
+                              </span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {hasOrderDiffFromTemplate && onSaveOrderToTemplate && (
+                      <div className="pt-2 border-t border-[var(--border)]/70">
+                        <button
+                          type="button"
+                          onClick={onSaveOrderToTemplate}
+                          data-save-order-to-routine="true"
+                          className="min-h-11 w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#4F46E5]/30 bg-[#4F46E5]/10 px-3 text-xs font-bold text-[#4F46E5] dark:text-indigo-300 hover:bg-[#4F46E5]/18 transition-colors cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                        >
+                          <AppIcon name="check" className="h-3.5 w-3.5" />
+                          <span>Guardar orden en rutina</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Ajustes contextuales del ejercicio y sesión */}
@@ -1329,6 +1423,37 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                     <label className="space-y-1 text-xs text-[var(--text-soft)]">Peso<input type="number" inputMode="decimal" min="0" step="0.25" value={newExerciseWeight} onChange={(event) => setNewExerciseWeight(Number(event.target.value) || 0)} className={`${controlClass} w-full`} /></label>
                     <label className="space-y-1 text-xs text-[var(--text-soft)]">Reps<input type="number" inputMode="numeric" min="1" value={newExerciseReps} onChange={(event) => setNewExerciseReps(Number(event.target.value) || 1)} className={`${controlClass} w-full`} /></label>
                   </div>
+                  {canChooseInsertPosition && (
+                    <div className="space-y-1">
+                      <span className="block text-[11px] font-semibold text-[var(--text-soft)]">Posición en la sesión</span>
+                      <div className="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface-muted)] p-1" role="group" aria-label="Posición de inserción del ejercicio">
+                        <button
+                          type="button"
+                          aria-pressed={newExerciseInsertPosition === 'after_current'}
+                          onClick={() => setNewExerciseInsertPosition('after_current')}
+                          className={`min-h-11 rounded-lg px-2 text-xs font-bold transition-colors cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${
+                            newExerciseInsertPosition === 'after_current'
+                              ? 'bg-[#4F46E5] text-white shadow-2xs'
+                              : 'text-[var(--text-soft)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          Después del actual
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={newExerciseInsertPosition === 'end'}
+                          onClick={() => setNewExerciseInsertPosition('end')}
+                          className={`min-h-11 rounded-lg px-2 text-xs font-bold transition-colors cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${
+                            newExerciseInsertPosition === 'end'
+                              ? 'bg-[#4F46E5] text-white shadow-2xs'
+                              : 'text-[var(--text-soft)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          Al final
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <button type="submit" className="min-h-11 w-full rounded-xl bg-[#4F46E5] text-sm font-bold text-white hover:bg-[#4338CA] dark:hover:bg-[#6366F1]">Agregar ejercicio</button>
                 </form>
               </div>

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUpDown, GripVertical } from 'lucide-react';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -19,6 +20,7 @@ import {
   type GymStarterPackId,
 } from '../lib/gymStarterTemplates';
 import { useGymLauncher } from '../hooks/useGymLauncher';
+import { usePointerVerticalReorder } from '../hooks/usePointerVerticalReorder';
 import { useScreenWakeLock } from '../hooks/useScreenWakeLock';
 import { GymNoteSurface } from './GymNoteSurface';
 import { GYM_NOTE_PLACEMENTS_ENABLED } from '../lib/notePlacements';
@@ -74,20 +76,25 @@ import {
   deleteGymTemplateExercise,
   deleteGymTemplate,
   discardGymSession,
+  doesSessionOrderDifferFromTemplate,
+  findMatchingRoutineTemplateForSession,
   findNextPendingExerciseIndex,
   finishGymSession,
   getActiveGymSession,
+  getEffectiveExerciseRestSeconds,
   getPerformedGymVolume,
   duplicateGymTemplate,
   getGymSettings,
   isPerformedGymSession,
   previewExerciseHistoryPropagation,
   previewNormalizeGymHistory,
+  reorderGymSessionExercise,
   reorderGymTemplateExercise,
   applyGymRestTimerAdjustment,
   resolveNextRestTimer,
   resolveNextWorkoutPositionAfterSetCompletion,
   startGymSession,
+  syncSessionOrderToTemplate,
   toggleGymRestTimerPause,
   updateGymTemplate,
   updateGymTemplateExercise,
@@ -95,6 +102,7 @@ import {
   updateGymSession,
   updateGymSessionSet,
 } from '../lib/gymFlows';
+import { normalizeAvailablePlates } from '../lib/gymPlates';
 import { GymRestSettingsModal } from './GymRestSettingsModal';
 import { playSound } from '../lib/audio';
 import { triggerHaptic } from '../lib/haptics';
@@ -197,6 +205,8 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
   const [showTemplates, setShowTemplates] = useState(false);
   const [showStarterTemplates, setShowStarterTemplates] = useState(false);
   const [editingTemplateId, setEditingTemplateId] = useState<string | null>(initialEditingTemplateId);
+  const [openAppearanceTemplateId, setOpenAppearanceTemplateId] = useState<string | null>(null);
+  const [reorderingTemplateId, setReorderingTemplateId] = useState<string | null>(null);
   const [openExerciseIconKey, setOpenExerciseIconKey] = useState<string | null>(null);
 
   // Live Workout Mobile Navigation State
@@ -629,7 +639,8 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
     equipment?: ExerciseEquipment,
     barWeight?: number,
     initialWeight = 20,
-    initialReps = 10
+    initialReps = 10,
+    insertAtIndex?: number
   ) => {
     if (!exName.trim()) return;
     const saved = onUpdateState((draft) => {
@@ -640,11 +651,22 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
         barWeight,
         initialWeight,
         initialReps,
+        insertAtIndex,
       });
     });
     if (!saved) return false;
     showToast(`Ejercicio agregado: ${exName.trim()}`);
     return true;
+  };
+
+  const handleChangeAvailablePlates = (nextPlates: number[]) => {
+    const normalized = normalizeAvailablePlates(nextPlates);
+    onUpdateState((draft) => {
+      draft.gym.settings = {
+        ...getGymSettings(draft.gym),
+        availablePlates: normalized,
+      };
+    });
   };
 
   const handleAddSet = (sessionId: string, exerciseIndex: number) => {
@@ -1162,6 +1184,51 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
       : null,
     [activeWorkoutSession, liveCurrentEx, state.gym.sessions]
   );
+  const matchingSessionTemplate = useMemo(
+    () => (activeWorkoutSession ? findMatchingRoutineTemplateForSession(state.gym, activeWorkoutSession) : null),
+    [activeWorkoutSession, state.gym]
+  );
+  const hasSessionOrderDiff = useMemo(
+    () => doesSessionOrderDifferFromTemplate(activeWorkoutSession, matchingSessionTemplate),
+    [activeWorkoutSession, matchingSessionTemplate]
+  );
+  const liveConfiguredRestSeconds = useMemo(() => {
+    if (!liveCurrentEx) return gymSettings.restBetweenSetsSeconds;
+    if (
+      !gymSettings.autoTimerEnabled
+      || liveCurrentEx.timerEnabled === false
+      || liveCurrentEx.restSecondsMode === 'disabled'
+      || liveCurrentEx.restSeconds === 0
+    ) {
+      return null;
+    }
+    return getEffectiveExerciseRestSeconds(liveCurrentEx, gymSettings);
+  }, [liveCurrentEx, gymSettings]);
+
+  const handleReorderActiveSessionExercise = (fromIndex: number, toIndex: number) => {
+    if (!activeWorkoutSession || fromIndex === toIndex) return;
+    const saved = onUpdateState((draft) => {
+      reorderGymSessionExercise(draft.gym, activeWorkoutSession.id, fromIndex, toIndex);
+    });
+    if (!saved) return;
+    setLiveExIdx((prev) => {
+      if (prev === fromIndex) return toIndex;
+      if (fromIndex < toIndex && prev > fromIndex && prev <= toIndex) return prev - 1;
+      if (toIndex < fromIndex && prev >= toIndex && prev < fromIndex) return prev + 1;
+      return prev;
+    });
+  };
+
+  const handleSaveSessionOrderToTemplate = () => {
+    if (!activeWorkoutSession || !matchingSessionTemplate) return;
+    let synced = false;
+    const saved = onUpdateState((draft) => {
+      synced = syncSessionOrderToTemplate(draft.gym, activeWorkoutSession.id, matchingSessionTemplate.id);
+    });
+    if (!saved || !synced) return;
+    triggerHaptic('success');
+    showToast(`Orden guardado en "${matchingSessionTemplate.name}".`, 'success');
+  };
   const keepGymScreenAwake = Boolean(
     activeWorkoutSession || (state.gym.activeTimer && !state.gym.activeTimer.pausedAt)
   );
@@ -1332,6 +1399,9 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
               previousSet={livePreviousSet}
               previousSessionBest={livePreviousSessionBest}
               previousGhostSets={liveGhost?.sets || null}
+              availablePlates={gymSettings.availablePlates}
+              configuredRestSeconds={liveConfiguredRestSeconds}
+              hasOrderDiffFromTemplate={hasSessionOrderDiff}
               wakeLockStatus={wakeLockStatus}
               completionMotion={setCompletionMotion}
               exerciseSuggestions={COMMON_EXERCISE_SUGGESTIONS}
@@ -1405,7 +1475,7 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
               onDeleteSet={(exerciseIndex, setIndex) =>
                 handleDeleteSet(activeWorkoutSession.id, exerciseIndex, setIndex)
               }
-              onAddExercise={({ name, muscleGroup, equipment, barWeight, initialWeight, initialReps }) =>
+              onAddExercise={({ name, muscleGroup, equipment, barWeight, initialWeight, initialReps, insertPosition }) =>
                 handleAddExerciseToSession(
                   activeWorkoutSession.id,
                   name,
@@ -1413,12 +1483,15 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                   equipment,
                   barWeight,
                   initialWeight,
-                  initialReps
+                  initialReps,
+                  insertPosition === 'after_current' ? liveSafeExIdx + 1 : undefined
                 )
               }
               onDeleteExercise={(exerciseIndex) =>
                 handleDeleteExercise(activeWorkoutSession.id, exerciseIndex)
               }
+              onReorderExercise={handleReorderActiveSessionExercise}
+              onSaveOrderToTemplate={matchingSessionTemplate ? handleSaveSessionOrderToTemplate : undefined}
               onUpdateEquipment={(exerciseIndex, equipment, barWeight) =>
                 handleUpdateExerciseEquipment(activeWorkoutSession.id, exerciseIndex, equipment, barWeight)
               }
@@ -1570,6 +1643,8 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                   )}
                   {state.gym.routineTemplates.map((t) => {
                     const isEditing = editingTemplateId === t.id;
+                    const isAppearanceOpen = isEditing && openAppearanceTemplateId === t.id;
+                    const isReordering = isEditing && reorderingTemplateId === t.id;
                     const isSelected = sessionTemplate === t.id;
                     const isEmpty = t.exercises.length === 0;
                     const identity = getRoutineIdentity(t.exercises, t.name, t.appearance);
@@ -1583,41 +1658,82 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                         data-editing={isEditing || undefined}
                         className={`overflow-visible rounded-2xl border bg-[var(--card)] shadow-[var(--card-shadow-subtle)] transition-colors ${
                           isSelected
-                            ? 'border-[var(--blue)] ring-1 ring-inset ring-[var(--blue)]/25'
+                            ? 'border-[#4F46E5] ring-1 ring-inset ring-[#4F46E5]/25'
                             : 'border-[var(--border)] hover:border-[var(--border-strong)]'
                         }`}
                       >
                         <div className="flex min-w-0 flex-wrap items-center gap-1.5 p-2.5 sm:flex-nowrap sm:gap-3 sm:px-4 sm:py-3">
-                          <button
-                            type="button"
-                            aria-pressed={isSelected}
-                            aria-label={`${isEmpty ? 'Rutina sin ejercicios' : 'Seleccionar rutina'}: ${t.name}`}
-                            disabled={isEmpty}
-                            onClick={() => handleSelectRoutine(t.id)}
-                            className={`flex min-h-14 min-w-0 flex-1 basis-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--blue)] sm:basis-auto ${isEmpty ? 'cursor-not-allowed opacity-75' : 'hover:bg-[var(--surface-muted)]'} ${isSelected ? 'bg-[var(--blue-soft)]/60' : ''}`}
-                          >
-                            <RoutineIdentityMark exercises={t.exercises} name={t.name} appearance={t.appearance} compact />
-                            <span className="min-w-0 flex-1">
-                              <span className="block break-words text-sm font-bold text-[var(--text)] sm:text-base">{t.name}</span>
-                              <span className="mt-0.5 block text-xs leading-4 text-[var(--text-soft)]">
-                                {isEmpty ? 'Sin ejercicios · Editá para empezar' : `${t.exercises.length} ejercicio${t.exercises.length === 1 ? '' : 's'}`}
-                                {!isEmpty && (t.days?.length ? ` · ${t.days.map((day) => DAY_LABELS[day]).join(', ')}` : ' · Sin días asignados')}
+                          {isEditing ? (
+                            <div className="flex min-h-14 min-w-0 flex-1 basis-full items-center gap-3 px-1 py-1 sm:basis-auto">
+                              <button
+                                type="button"
+                                data-routine-appearance-toggle="true"
+                                aria-label={`Cambiar apariencia de ${t.name}`}
+                                aria-expanded={isAppearanceOpen}
+                                title={isAppearanceOpen ? 'Ocultar iconos de rutina' : 'Cambiar icono de la rutina'}
+                                onClick={() => setOpenAppearanceTemplateId((prev) => (prev === t.id ? null : t.id))}
+                                className={`relative shrink-0 rounded-2xl cursor-pointer transition-all outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${
+                                  isAppearanceOpen
+                                    ? 'ring-2 ring-[#4F46E5] ring-offset-2 ring-offset-[var(--card)]'
+                                    : 'hover:ring-2 hover:ring-[#4F46E5]/50'
+                                }`}
+                              >
+                                <RoutineIdentityMark exercises={t.exercises} name={t.name} appearance={t.appearance} compact />
+                                <span
+                                  aria-hidden="true"
+                                  className="absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--card)] text-[#4F46E5] dark:text-[#818CF8] shadow-xs"
+                                >
+                                  <AppIcon name="sparkles" className="h-2.5 w-2.5" />
+                                </span>
+                              </button>
+                              <div className="min-w-0 flex-1">
+                                <span className="block break-words text-sm font-bold text-[var(--text)] sm:text-base">{t.name}</span>
+                                <span className="mt-0.5 block text-xs leading-4 text-[var(--text-soft)]">
+                                  {isEmpty ? 'Sin ejercicios · Editá para empezar' : `${t.exercises.length} ejercicio${t.exercises.length === 1 ? '' : 's'}`}
+                                  {!isEmpty && (t.days?.length ? ` · ${t.days.map((day) => DAY_LABELS[day]).join(', ')}` : ' · Sin días asignados')}
+                                </span>
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-pressed={isSelected}
+                              aria-label={`${isEmpty ? 'Rutina sin ejercicios' : 'Seleccionar rutina'}: ${t.name}`}
+                              disabled={isEmpty}
+                              onClick={() => handleSelectRoutine(t.id)}
+                              className={`flex min-h-14 min-w-0 flex-1 basis-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 sm:basis-auto ${isEmpty ? 'cursor-not-allowed opacity-75' : 'hover:bg-[var(--surface-muted)] cursor-pointer'} ${isSelected ? 'bg-[#4F46E5]/8' : ''}`}
+                            >
+                              <RoutineIdentityMark exercises={t.exercises} name={t.name} appearance={t.appearance} compact />
+                              <span className="min-w-0 flex-1">
+                                <span className="block break-words text-sm font-bold text-[var(--text)] sm:text-base">{t.name}</span>
+                                <span className="mt-0.5 block text-xs leading-4 text-[var(--text-soft)]">
+                                  {isEmpty ? 'Sin ejercicios · Editá para empezar' : `${t.exercises.length} ejercicio${t.exercises.length === 1 ? '' : 's'}`}
+                                  {!isEmpty && (t.days?.length ? ` · ${t.days.map((day) => DAY_LABELS[day]).join(', ')}` : ' · Sin días asignados')}
+                                </span>
                               </span>
-                            </span>
-                            {isSelected && <span className="shrink-0 rounded-full bg-[var(--blue-soft)] px-2 py-0.5 text-[11px] font-bold text-[var(--blue)]">Elegida</span>}
-                          </button>
+                              {isSelected && <span className="shrink-0 rounded-full bg-[#4F46E5]/12 px-2 py-0.5 text-[11px] font-bold text-[#4F46E5] dark:text-[#818CF8]">Elegida</span>}
+                            </button>
+                          )}
                           <div className="ml-auto flex shrink-0 items-center gap-1.5">
                             {!isEmpty && <button
                               type="button"
                               onClick={() => handleStartWorkout(t.id)}
-                              className="inline-flex min-h-11 items-center rounded-xl bg-[var(--blue-soft)] px-3 text-xs font-bold text-[var(--blue)] transition-colors hover:bg-[var(--blue)] hover:text-white"
+                              className="inline-flex min-h-11 items-center rounded-xl bg-[#4F46E5]/12 px-3 text-xs font-bold text-[#4F46E5] dark:text-[#818CF8] transition-colors hover:bg-[#4F46E5] hover:text-white cursor-pointer"
                             >
                               Iniciar
                             </button>}
                             <button
                               type="button"
-                              onClick={() => setEditingTemplateId(isEditing ? null : t.id)}
-                              className="inline-flex min-h-11 items-center justify-center gap-1 rounded-xl px-2 text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-muted)] sm:px-3"
+                              onClick={() => {
+                                if (isEditing) {
+                                  setEditingTemplateId(null);
+                                  if (openAppearanceTemplateId === t.id) setOpenAppearanceTemplateId(null);
+                                  if (reorderingTemplateId === t.id) setReorderingTemplateId(null);
+                                } else {
+                                  setEditingTemplateId(t.id);
+                                }
+                              }}
+                              className="inline-flex min-h-11 items-center justify-center gap-1 rounded-xl px-2 text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-muted)] sm:px-3 cursor-pointer"
                             >
                               <AppIcon name="edit" className="h-4 w-4 text-[var(--text-soft)]" />
                               {isEditing ? 'Cerrar' : 'Editar'}
@@ -1644,38 +1760,9 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                           </div>
                         </div>
 
-                        {!isEmpty && (
-                          <details className="group border-t border-[var(--border)] px-4 sm:px-5">
-                            <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 text-xs font-semibold text-[var(--text-soft)] hover:text-[var(--text)]">
-                              <span>Ejercicios y objetivos</span>
-                              <span className="flex items-center gap-2">
-                                {t.exercises.length} {t.exercises.length === 1 ? 'ejercicio' : 'ejercicios'}
-                                <AppIcon name="chevronDown" className="h-4 w-4 transition-transform group-open:rotate-180" />
-                              </span>
-                            </summary>
-                            <ol className="divide-y divide-[var(--border)] border-t border-[var(--border)] pb-1">
-                              {t.exercises.map((exercise, exerciseIndex) => {
-                                const firstSet = exercise.sets?.[0];
-                                const targetWeight = firstSet?.weight ?? exercise.weight ?? 0;
-                                const loadLabel = targetWeight > 0
-                                  ? `${targetWeight} kg`
-                                  : exercise.equipment === 'corporal' ? 'Peso corporal' : 'Sin carga fijada';
-                                return (
-                                  <li key={exercise.id || `${exercise.name}-${exerciseIndex}`} className="flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
-                                    <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-sm font-medium text-[var(--text)]">{exerciseIndex + 1}. {exercise.name}</span>
-                                    <span className="shrink-0 text-xs tabular-nums text-[var(--text-soft)]">
-                                      {exercise.sets?.length || 1} series · {firstSet?.reps ?? 10} reps · {loadLabel}
-                                    </span>
-                                  </li>
-                                );
-                              })}
-                            </ol>
-                          </details>
-                        )}
-
                         {isEditing && (
-                          <div data-gym-routine-editor className="space-y-6 border-t border-[var(--border)] bg-[var(--card-subtle)] p-4 animate-in fade-in sm:p-6">
-                            <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_1.1fr]">
+                          <div data-gym-routine-editor className="space-y-4 border-t border-[var(--border)] bg-[var(--card-subtle)] p-4 animate-in fade-in sm:p-5">
+                            <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_1.1fr]">
                               <label className="block text-xs font-semibold text-[var(--text-soft)]">
                                 Nombre de la rutina
                                 <input
@@ -1684,7 +1771,7 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                                   onChange={(event) => onUpdateState((draft) => {
                                     updateGymTemplate(draft.gym, t.id, { name: event.target.value });
                                   })}
-                                  className="mt-1.5 min-h-11 w-full rounded-xl border border-transparent bg-[var(--card)] px-3 text-base font-bold text-[var(--text)] shadow-xs outline-none focus:border-[var(--blue)]"
+                                  className="celestian-clean-field mt-1.5 min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 text-base font-bold text-[var(--text)] shadow-2xs"
                                 />
                               </label>
                               <div>
@@ -1698,9 +1785,9 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                                           type="button"
                                           aria-pressed={selected}
                                           onClick={() => handleToggleTemplateDay(t.id, day)}
-                                          className={`min-h-11 rounded-xl px-3 text-xs font-semibold ${selected
+                                          className={`min-h-11 rounded-xl px-3 text-xs font-semibold cursor-pointer transition-colors outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${selected
                                             ? 'bg-indigo-500/12 text-indigo-700 ring-1 ring-indigo-500/30 dark:text-indigo-300'
-                                            : 'bg-[var(--surface-muted)] text-[var(--text-soft)]'
+                                            : 'bg-[var(--surface-muted)] text-[var(--text-soft)] hover:text-[var(--text)]'
                                           }`}
                                         >
                                           {DAY_LABELS[day].slice(0, 3)}
@@ -1711,357 +1798,122 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                               </div>
                             </div>
 
-                            <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-3.5 sm:p-4">
-                              <div className="flex flex-col gap-3.5 sm:flex-row sm:items-center sm:justify-between">
-                                <div className="flex items-center gap-3">
-                                  <RoutineIdentityMark exercises={t.exercises} name={t.name} appearance={t.appearance} compact />
-                                  <div>
-                                    <p className="text-xs font-bold uppercase tracking-wider text-[var(--text-soft)]">Apariencia</p>
-                                    <p className="mt-0.5 text-xs text-[var(--text-faint)]">
-                                      {t.appearance?.icon
-                                        ? `Icono personalizado (${ROUTINE_ICON_LABELS[t.appearance.icon] || t.appearance.icon})`
-                                        : `Automático (${identity.label})`}
-                                    </p>
+                            {isAppearanceOpen && (
+                              <div
+                                data-routine-appearance-panel="true"
+                                className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-3.5 sm:p-4 animate-in fade-in"
+                              >
+                                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div>
+                                      <p className="text-xs font-bold uppercase tracking-wider text-[var(--text-soft)]">Icono de rutina</p>
+                                      <p className="mt-0.5 text-xs text-[var(--text-faint)]">
+                                        {t.appearance?.icon
+                                          ? `Personalizado (${ROUTINE_ICON_LABELS[t.appearance.icon] || t.appearance.icon})`
+                                          : `Automático (${identity.label})`}
+                                      </p>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => setOpenAppearanceTemplateId(null)}
+                                      aria-label="Cerrar selector de icono"
+                                      className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-soft)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)] sm:hidden cursor-pointer"
+                                    >
+                                      <AppIcon name="x" className="h-4 w-4" />
+                                    </button>
                                   </div>
-                                </div>
 
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    aria-pressed={!t.appearance?.icon}
-                                    onClick={() => onUpdateState((draft) => {
-                                      updateGymTemplate(draft.gym, t.id, { appearance: null });
-                                    })}
-                                    className={`inline-flex min-h-11 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors ${
-                                      !t.appearance?.icon
-                                        ? 'bg-[var(--blue)] text-white shadow-xs'
-                                        : 'bg-[var(--surface-muted)] text-[var(--text-soft)] hover:text-[var(--text)]'
-                                    }`}
-                                  >
-                                    <AppIcon name="sparkles" className="h-3.5 w-3.5" />
-                                    Automático
-                                  </button>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      aria-pressed={!t.appearance?.icon}
+                                      onClick={() => onUpdateState((draft) => {
+                                        updateGymTemplate(draft.gym, t.id, { appearance: null });
+                                      })}
+                                      className={`inline-flex min-h-11 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                                        !t.appearance?.icon
+                                          ? 'bg-[#4F46E5] text-white shadow-xs'
+                                          : 'bg-[var(--surface-muted)] text-[var(--text-soft)] hover:text-[var(--text)]'
+                                      }`}
+                                    >
+                                      <AppIcon name="sparkles" className="h-3.5 w-3.5" />
+                                      Automático
+                                    </button>
 
-                                  <span className="hidden h-5 w-px bg-[var(--border)] sm:inline-block" aria-hidden="true" />
+                                    <span className="hidden h-5 w-px bg-[var(--border)] sm:inline-block" aria-hidden="true" />
 
-                                  <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="Icono de rutina" onKeyDown={(event: React.KeyboardEvent<HTMLDivElement>) => {
-                                    if (event.altKey || event.ctrlKey || event.metaKey) return;
-                                    const radios = Array.from((event.currentTarget as HTMLDivElement).querySelectorAll<HTMLButtonElement>('[role="radio"]')) as HTMLButtonElement[];
-                                    const current = radios.indexOf(event.target as HTMLButtonElement);
-                                    if (current < 0 || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
-                                    event.preventDefault();
-                                    const index = event.key === 'Home' ? 0 : event.key === 'End' ? radios.length - 1 : (current + (['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 1) + radios.length) % radios.length;
-                                    radios[index]?.focus(); radios[index]?.click();
-                                  }}>
-                                    {hasLegacyIcon && t.appearance?.icon && (
-                                      <button
-                                        type="button"
-                                        role="radio"
-                                        aria-checked="true"
-                                        title={ROUTINE_ICON_LABELS[t.appearance.icon] || 'Icono anterior'}
-                                        aria-label={`${ROUTINE_ICON_LABELS[t.appearance.icon] || 'Icono anterior'}; selección conservada`}
-                                        onClick={() => onUpdateState((draft) => {
-                                          updateGymTemplate(draft.gym, t.id, { appearance: { icon: t.appearance?.icon } });
-                                        })}
-                                        className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-600 ring-2 ring-indigo-500 dark:text-indigo-300"
-                                      >
-                                        <GymIcon icon={identity.icon} decorative className="h-8 w-8" />
-                                      </button>
-                                    )}
-                                    {ROUTINE_ICON_OPTIONS.map((opt) => {
-                                      const isSelected = t.appearance?.icon === opt.name;
-                                      return (
+                                    <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="Icono de rutina" onKeyDown={(event: React.KeyboardEvent<HTMLDivElement>) => {
+                                      if (event.altKey || event.ctrlKey || event.metaKey) return;
+                                      const radios = Array.from((event.currentTarget as HTMLDivElement).querySelectorAll<HTMLButtonElement>('[role="radio"]')) as HTMLButtonElement[];
+                                      const current = radios.indexOf(event.target as HTMLButtonElement);
+                                      if (current < 0 || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+                                      event.preventDefault();
+                                      const index = event.key === 'Home' ? 0 : event.key === 'End' ? radios.length - 1 : (current + (['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 1) + radios.length) % radios.length;
+                                      radios[index]?.focus(); radios[index]?.click();
+                                    }}>
+                                      {hasLegacyIcon && t.appearance?.icon && (
                                         <button
-                                          key={opt.name}
                                           type="button"
                                           role="radio"
-                                          aria-checked={isSelected}
-                                          tabIndex={isSelected || (!t.appearance?.icon && opt === ROUTINE_ICON_OPTIONS[0]) ? 0 : -1}
-                                          title={opt.label}
-                                          aria-label={opt.label}
+                                          aria-checked="true"
+                                          title={ROUTINE_ICON_LABELS[t.appearance.icon] || 'Icono anterior'}
+                                          aria-label={`${ROUTINE_ICON_LABELS[t.appearance.icon] || 'Icono anterior'}; selección conservada`}
                                           onClick={() => onUpdateState((draft) => {
-                                            updateGymTemplate(draft.gym, t.id, { appearance: { icon: opt.name } });
+                                            updateGymTemplate(draft.gym, t.id, { appearance: { icon: t.appearance?.icon } });
                                           })}
-                                          className={`flex h-11 w-11 items-center justify-center rounded-xl transition-all ${
-                                            isSelected
-                                              ? 'bg-indigo-500/15 text-indigo-600 ring-2 ring-indigo-500 dark:text-indigo-300'
-                                              : 'bg-[var(--surface-muted)] text-[var(--text-soft)] hover:bg-[var(--border)] hover:text-[var(--text)]'
-                                          }`}
+                                          className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-600 ring-2 ring-indigo-500 dark:text-indigo-300"
                                         >
-                                          <GymIcon icon={opt.icon} decorative className="h-8 w-8" />
+                                          <GymIcon icon={identity.icon} decorative className="h-8 w-8" />
                                         </button>
-                                      );
-                                    })}
+                                      )}
+                                      {ROUTINE_ICON_OPTIONS.map((opt) => {
+                                        const isSelectedIcon = t.appearance?.icon === opt.name;
+                                        return (
+                                          <button
+                                            key={opt.name}
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={isSelectedIcon}
+                                            tabIndex={isSelectedIcon || (!t.appearance?.icon && opt === ROUTINE_ICON_OPTIONS[0]) ? 0 : -1}
+                                            title={opt.label}
+                                            aria-label={opt.label}
+                                            onClick={() => onUpdateState((draft) => {
+                                              updateGymTemplate(draft.gym, t.id, { appearance: { icon: opt.name } });
+                                            })}
+                                            className={`flex h-11 w-11 items-center justify-center rounded-xl transition-all cursor-pointer ${
+                                              isSelectedIcon
+                                                ? 'bg-indigo-500/15 text-indigo-600 ring-2 ring-indigo-500 dark:text-indigo-300'
+                                                : 'bg-[var(--surface-muted)] text-[var(--text-soft)] hover:bg-[var(--border)] hover:text-[var(--text)]'
+                                            }`}
+                                          >
+                                            <GymIcon icon={opt.icon} decorative className="h-8 w-8" />
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
                                   </div>
                                 </div>
                               </div>
-                            </div>
+                            )}
 
                             {t.exercises.length === 0 ? (
                               <p className="rounded-xl bg-[var(--surface-muted)] px-4 py-5 text-sm text-[var(--text-soft)]">
                                 Agregá el primer ejercicio de esta rutina.
                               </p>
                             ) : (
-                              <div className="space-y-3">
-                                {t.exercises.map((ex, exIdx) => {
-                                  const exEq = ex.equipment || (ex.barWeight && ex.barWeight > 0 ? 'barra' : 'mancuerna');
-                                  const hasCustomRest = ex.restSecondsMode === 'custom'
-                                    || (ex.restSecondsMode === undefined && typeof ex.restSeconds === 'number' && ex.restSeconds !== 90);
-                                  const isRestDisabled = ex.restSecondsMode === 'disabled' || ex.timerEnabled === false;
-                                  const exerciseIconKey = `${t.id}-${ex.id || exIdx}`;
-                                  const isIconPickerOpen = openExerciseIconKey === exerciseIconKey;
-                                  const selectedIconOption = ex.icon
-                                    ? GYM_EXERCISE_ICON_OPTIONS.find((opt) => opt.id === ex.icon)
-                                    : null;
-                                  return (
-                                    <section key={ex.id || exIdx} className="rounded-2xl bg-[var(--card)] p-3 shadow-xs ring-1 ring-inset ring-[var(--border)] sm:p-4">
-                                      <div className="flex items-center justify-between gap-3">
-                                        <div className="flex min-w-0 items-center gap-3">
-                                          <button
-                                            type="button"
-                                            onClick={() => setOpenExerciseIconKey((prev) => (prev === exerciseIconKey ? null : exerciseIconKey))}
-                                            title="Elegir icono para este ejercicio"
-                                            aria-label={`Elegir icono de ${ex.name}`}
-                                            aria-expanded={isIconPickerOpen}
-                                            className={`relative flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl transition-all ${
-                                              isIconPickerOpen || ex.icon
-                                                ? 'bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 ring-2 ring-[#4F46E5]'
-                                                : 'bg-indigo-500/10 text-[#4F46E5] dark:text-indigo-300 hover:ring-2 hover:ring-[#4F46E5]/50'
-                                            }`}
-                                          >
-                                            <GymExerciseArtwork
-                                              name={ex.name}
-                                              equipment={ex.equipment || (ex.barWeight && ex.barWeight > 0 ? 'barra' : undefined)}
-                                              icon={ex.icon || undefined}
-                                              compact
-                                            />
-                                            <span className="absolute -bottom-1 -right-1 rounded-md bg-[var(--card)] px-1 text-[9px] font-black tabular-nums text-[var(--text-faint)] ring-1 ring-[var(--border)]">
-                                              {String(exIdx + 1).padStart(2, '0')}
-                                            </span>
-                                          </button>
-                                          <div className="min-w-0">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                              <h4 className="break-words text-sm font-bold text-[var(--text)]">{ex.name}</h4>
-                                              <button
-                                                type="button"
-                                                onClick={() => setOpenExerciseIconKey((prev) => (prev === exerciseIconKey ? null : exerciseIconKey))}
-                                                aria-pressed={isIconPickerOpen}
-                                                className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold transition-colors ${
-                                                  isIconPickerOpen || ex.icon
-                                                    ? 'bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 ring-1 ring-indigo-500/30'
-                                                    : 'bg-[var(--surface-muted)] text-[var(--text-soft)] hover:text-[var(--text)]'
-                                                }`}
-                                                title="Cambiar icono del ejercicio"
-                                              >
-                                                <AppIcon name="sparkles" className="h-3 w-3" />
-                                                <span>{selectedIconOption ? selectedIconOption.label : 'Icono'}</span>
-                                              </button>
-                                            </div>
-                                            <p className="mt-0.5 text-xs text-[var(--text-soft)]">{ex.muscleGroup || 'Sin grupo muscular'}</p>
-                                          </div>
-                                        </div>
-                                        <div className="flex items-center gap-1">
-                                              <button
-                                                type="button"
-                                                disabled={exIdx === 0}
-                                                onClick={() => handleReorderTemplateExercise(t.id, exIdx, exIdx - 1)}
-                                                className="flex h-11 w-11 items-center justify-center rounded-xl text-[var(--text-soft)] hover:bg-[var(--card)] disabled:opacity-25"
-                                                aria-label={`Subir ${ex.name}`}
-                                              >
-                                                <AppIcon name="arrowUp" className="h-4 w-4" />
-                                              </button>
-                                              <button
-                                                type="button"
-                                                disabled={exIdx === t.exercises.length - 1}
-                                                onClick={() => handleReorderTemplateExercise(t.id, exIdx, exIdx + 1)}
-                                                className="flex h-11 w-11 items-center justify-center rounded-xl text-[var(--text-soft)] hover:bg-[var(--card)] disabled:opacity-25"
-                                                aria-label={`Bajar ${ex.name}`}
-                                              >
-                                                <AppIcon name="arrowUp" className="h-4 w-4 rotate-180" />
-                                              </button>
-                                        </div>
-                                      </div>
-
-                                      {isIconPickerOpen && (
-                                        <div className="mt-3 rounded-xl border border-[var(--border)] bg-[var(--surface-muted)]/60 p-3">
-                                          <div className="flex flex-wrap items-center gap-1.5">
-                                            <button
-                                              type="button"
-                                              aria-pressed={!ex.icon}
-                                              onClick={() => handleUpdateTemplateExercise(t.id, exIdx, { icon: undefined })}
-                                              className={`inline-flex h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors ${
-                                                !ex.icon
-                                                  ? 'bg-[var(--blue)] text-white shadow-xs'
-                                                  : 'bg-[var(--card)] text-[var(--text-soft)] hover:text-[var(--text)]'
-                                              }`}
-                                            >
-                                              <AppIcon name="sparkles" className="h-3.5 w-3.5" />
-                                              Automático
-                                            </button>
-                                            <span className="hidden h-5 w-px bg-[var(--border)] sm:inline-block" aria-hidden="true" />
-                                            {GYM_EXERCISE_ICON_OPTIONS.map((opt) => {
-                                              const isSelected = ex.icon === opt.id;
-                                              return (
-                                                <button
-                                                  key={opt.id}
-                                                  type="button"
-                                                  title={opt.label}
-                                                  aria-label={opt.label}
-                                                  aria-pressed={isSelected}
-                                                  onClick={() => handleUpdateTemplateExercise(t.id, exIdx, { icon: opt.id })}
-                                                  className={`flex h-10 w-10 items-center justify-center rounded-xl transition-all ${
-                                                    isSelected
-                                                      ? 'bg-indigo-500/15 text-indigo-600 ring-2 ring-indigo-500 dark:text-indigo-300'
-                                                      : 'bg-[var(--card)] text-[var(--text-soft)] hover:bg-[var(--border)] hover:text-[var(--text)]'
-                                                  }`}
-                                                >
-                                                  <GymIcon icon={opt.id} decorative className="h-7 w-7" />
-                                                </button>
-                                              );
-                                            })}
-                                          </div>
-                                        </div>
-                                      )}
-
-                                      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                                            <label className="text-xs font-medium text-[var(--text-soft)]">
-                                              Series
-                                              <input
-                                                type="number"
-                                                inputMode="numeric"
-                                                min={1}
-                                                max={20}
-                                                value={ex.sets.length || 1}
-                                                onChange={(event) => handleConfigureTemplateExercise(t.id, exIdx, {
-                                                  setsCount: Number(event.target.value),
-                                                })}
-                                                className="celestian-clean-field mt-1 min-h-11 w-full rounded-xl border border-transparent bg-[var(--surface-muted)] px-3 text-sm font-semibold text-[var(--text)]"
-                                              />
-                                            </label>
-                                            <label className="text-xs font-medium text-[var(--text-soft)]">
-                                              Reps
-                                              <input
-                                                type="number"
-                                                inputMode="numeric"
-                                                min={1}
-                                                max={1000}
-                                                value={ex.sets[0]?.reps || 10}
-                                                onChange={(event) => handleConfigureTemplateExercise(t.id, exIdx, {
-                                                  reps: Number(event.target.value),
-                                                })}
-                                                className="celestian-clean-field mt-1 min-h-11 w-full rounded-xl border border-transparent bg-[var(--surface-muted)] px-3 text-sm font-semibold text-[var(--text)]"
-                                              />
-                                            </label>
-                                            <label className="text-xs font-medium text-[var(--text-soft)]">
-                                              Objetivo (kg)
-                                              <input
-                                                type="number"
-                                                inputMode="decimal"
-                                                min={0}
-                                                step="0.5"
-                                                value={ex.sets[0]?.weight ?? ex.weight ?? 0}
-                                                onChange={(event) => handleConfigureTemplateExercise(t.id, exIdx, {
-                                                  targetWeight: Number(event.target.value),
-                                                })}
-                                                className="celestian-clean-field mt-1 min-h-11 w-full rounded-xl border border-transparent bg-[var(--surface-muted)] px-3 text-sm font-semibold text-[var(--text)]"
-                                              />
-                                            </label>
-                                            <div className="text-xs font-medium text-[var(--text-soft)]">
-                                              <label htmlFor={`rest-mode-${t.id}-${ex.id || exIdx}`}>Descanso (s)</label>
-                                              <select
-                                                id={`rest-mode-${t.id}-${ex.id || exIdx}`}
-                                                value={isRestDisabled ? 'disabled' : (hasCustomRest ? 'custom' : 'inherit')}
-                                                onChange={(event) => {
-                                                  const val = event.target.value;
-                                                  if (val === 'disabled') {
-                                                    handleUpdateTemplateExercise(t.id, exIdx, {
-                                                      restSecondsMode: 'disabled',
-                                                      timerEnabled: false,
-                                                    });
-                                                  } else if (val === 'custom') {
-                                                    handleUpdateTemplateExercise(t.id, exIdx, {
-                                                      restSecondsMode: 'custom',
-                                                      timerEnabled: true,
-                                                      restSeconds: ex.restSeconds && ex.restSeconds > 0 ? ex.restSeconds : gymSettings.restBetweenSetsSeconds,
-                                                    });
-                                                  } else {
-                                                    handleUpdateTemplateExercise(t.id, exIdx, {
-                                                      restSecondsMode: 'inherit',
-                                                      timerEnabled: true,
-                                                    });
-                                                  }
-                                                }}
-                                                className="celestian-clean-field mt-1 min-h-11 w-full rounded-xl border border-transparent bg-[var(--surface-muted)] px-2 text-sm font-semibold text-[var(--text)]"
-                                              >
-                                                <option value="inherit">General ({gymSettings.restBetweenSetsSeconds} s)</option>
-                                                <option value="custom">Personalizado</option>
-                                                <option value="disabled">Sin descanso</option>
-                                              </select>
-                                              {hasCustomRest && !isRestDisabled && (
-                                                <input
-                                                  aria-label={`Descanso personalizado de ${ex.name} en segundos`}
-                                                  type="number"
-                                                  inputMode="numeric"
-                                                  min={15}
-                                                  max={600}
-                                                  step={15}
-                                                  value={ex.restSeconds || gymSettings.restBetweenSetsSeconds}
-                                                  onChange={(event) => handleUpdateTemplateExercise(t.id, exIdx, {
-                                                    restSecondsMode: 'custom',
-                                                    timerEnabled: true,
-                                                    restSeconds: Math.min(600, Math.max(15, Number(event.target.value) || gymSettings.restBetweenSetsSeconds)),
-                                                  })}
-                                                  className="celestian-clean-field mt-1 min-h-11 w-full rounded-xl border border-[#4F46E5]/30 bg-[var(--bg-elevated)] px-3 text-sm font-semibold text-[var(--text)]"
-                                                />
-                                              )}
-                                            </div>
-                                      </div>
-                                      <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center">
-                                            <select
-                                              aria-label={`Equipamiento de ${ex.name}`}
-                                              value={exEq}
-                                              onChange={(e) => {
-                                                const eq = e.target.value as ExerciseEquipment;
-                                                const bw = eq === 'barra' ? 20 : 0;
-                                                handleUpdateTemplateExercise(t.id, exIdx, { equipment: eq, barWeight: bw });
-                                              }}
-                                              className="min-h-11 flex-1 rounded-xl border border-transparent bg-[var(--surface-muted)] px-3 text-sm font-semibold text-[var(--text)] focus:border-[var(--blue)]"
-                                            >
-                                              <option value="barra">Barra</option>
-                                              <option value="mancuerna">Mancuerna</option>
-                                              <option value="polea">Polea</option>
-                                              <option value="maquina">Máquina</option>
-                                              <option value="corporal">Peso corporal</option>
-                                            </select>
-
-                                            {exEq === 'barra' && (
-                                              <select
-                                                aria-label={`Peso de barra de ${ex.name}`}
-                                                value={ex.barWeight ?? 20}
-                                                onChange={(e) =>
-                                                  handleUpdateTemplateExercise(t.id, exIdx, { barWeight: Number(e.target.value) })
-                                                }
-                                                className="min-h-11 rounded-xl border border-transparent bg-[var(--surface-muted)] px-3 text-sm font-semibold text-[var(--text)] focus:border-[var(--blue)]"
-                                              >
-                                                <option value={20}>20 kg</option>
-                                                <option value={15}>15 kg</option>
-                                                <option value={10}>10 kg</option>
-                                              </select>
-                                            )}
-
-                                            <button
-                                              type="button"
-                                              onClick={() => handleDeleteExerciseFromTemplate(t.id, exIdx)}
-                                              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-3 text-sm font-semibold text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
-                                            >
-                                              <AppIcon name="trash" className="h-4 w-4" />
-                                              Eliminar
-                                            </button>
-                                      </div>
-                                    </section>
-                                  );
-                                })}
-                              </div>
+                              <RoutineExercisesEditorList
+                                templateId={t.id}
+                                exercises={t.exercises}
+                                defaultRestSeconds={gymSettings.restBetweenSetsSeconds}
+                                isReordering={isReordering}
+                                onToggleReordering={() => setReorderingTemplateId((prev) => (prev === t.id ? null : t.id))}
+                                openExerciseIconKey={openExerciseIconKey}
+                                onToggleExerciseIconKey={(key) => setOpenExerciseIconKey((prev) => (prev === key ? null : key))}
+                                onReorder={(fromIdx, toIdx) => handleReorderTemplateExercise(t.id, fromIdx, toIdx)}
+                                onUpdateExercise={(exIdx, updates) => handleUpdateTemplateExercise(t.id, exIdx, updates)}
+                                onConfigureExercise={(exIdx, input) => handleConfigureTemplateExercise(t.id, exIdx, input)}
+                                onDeleteExercise={(exIdx) => handleDeleteExerciseFromTemplate(t.id, exIdx)}
+                              />
                             )}
 
                             <TemplateAddExerciseForm
@@ -2569,6 +2421,8 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
           isOpen={Boolean(calculatorTarget)}
           initialWeight={calculatorTarget.initialWeight}
           initialBarWeight={calculatorTarget.barWeight}
+          availablePlates={gymSettings.availablePlates}
+          onChangeAvailablePlates={handleChangeAvailablePlates}
           onClose={() => setCalculatorTarget(null)}
           onApplyWeight={(totalW, barW) => {
             handleUpdateSet(
@@ -2613,7 +2467,10 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
         onClose={() => setIsSettingsModalOpen(false)}
         onSave={(nextSettings) => {
           return onUpdateState((draft) => {
-            draft.gym.settings = nextSettings;
+            draft.gym.settings = {
+              ...getGymSettings(draft.gym),
+              ...nextSettings,
+            };
           });
         }}
       />
@@ -2630,6 +2487,423 @@ interface TemplateAddExerciseFormProps {
     icon?: GymIconName
   ) => boolean | void;
 }
+
+interface RoutineExercisesEditorListProps {
+  templateId: string;
+  exercises: Exercise[];
+  defaultRestSeconds: number;
+  isReordering: boolean;
+  onToggleReordering: () => void;
+  openExerciseIconKey: string | null;
+  onToggleExerciseIconKey: (key: string) => void;
+  onReorder: (fromIndex: number, toIndex: number) => void;
+  onUpdateExercise: (exerciseIndex: number, updates: Partial<Exercise>) => void;
+  onConfigureExercise: (
+    exerciseIndex: number,
+    input: { setsCount?: number; reps?: number; targetWeight?: number; restSeconds?: number }
+  ) => void;
+  onDeleteExercise: (exerciseIndex: number) => void;
+}
+
+const RoutineExercisesEditorList: React.FC<RoutineExercisesEditorListProps> = ({
+  templateId,
+  exercises,
+  defaultRestSeconds,
+  isReordering,
+  onToggleReordering,
+  openExerciseIconKey,
+  onToggleExerciseIconKey,
+  onReorder,
+  onUpdateExercise,
+  onConfigureExercise,
+  onDeleteExercise,
+}) => {
+  const reorder = usePointerVerticalReorder({
+    itemCount: exercises.length,
+    disabled: exercises.length <= 1,
+    onReorder,
+  });
+
+  return (
+    <div className="space-y-2.5" data-routine-reorder-mode={isReordering ? 'true' : 'false'}>
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <span className="text-xs font-semibold text-[var(--text-soft)]">
+          Ejercicios ({exercises.length})
+        </span>
+        {exercises.length > 1 && (
+          <button
+            type="button"
+            onClick={onToggleReordering}
+            aria-pressed={isReordering}
+            data-routine-reorder-toggle="true"
+            className={`inline-flex min-h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-colors cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${
+              isReordering
+                ? 'border-[#4F46E5] bg-[#4F46E5] text-white shadow-2xs'
+                : 'border-[var(--border)] bg-[var(--card)] text-[var(--text-soft)] hover:border-[#4F46E5]/50 hover:text-[var(--text)]'
+            }`}
+          >
+            {isReordering ? (
+              <>
+                <AppIcon name="check" className="h-3.5 w-3.5" />
+                <span>Listo</span>
+              </>
+            ) : (
+              <>
+                <ArrowUpDown className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Reordenar</span>
+              </>
+            )}
+          </button>
+        )}
+      </div>
+
+      {isReordering ? (
+        <div className="space-y-1.5" data-routine-compact-list="true">
+          {exercises.map((ex, exIdx) => {
+            const firstSet = ex.sets?.[0];
+            const setsCount = ex.sets?.length || 1;
+            const reps = firstSet?.reps ?? 10;
+            const targetWeight = firstSet?.weight ?? ex.weight ?? 0;
+            const loadLabel = targetWeight > 0
+              ? `${targetWeight} kg`
+              : ex.equipment === 'corporal'
+                ? 'Corporal'
+                : '0 kg';
+            const itemProps = reorder.getItemProps(exIdx);
+            const isDraggingRow = itemProps['data-dragging'] === 'true';
+            const dropPosition = itemProps['data-drop-position'];
+
+            return (
+              <div
+                key={ex.id || exIdx}
+                {...itemProps}
+                className={`relative flex min-h-12 items-center gap-2 rounded-xl border bg-[var(--card)] px-2 py-1.5 transition-all ${
+                  isDraggingRow
+                    ? 'border-[#4F46E5] ring-2 ring-[#4F46E5]/30 shadow-lg scale-[1.01]'
+                    : 'border-[var(--border)]'
+                }`}
+              >
+                {dropPosition === 'before' && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-1 inset-x-2 h-0.5 rounded-full bg-[#4F46E5]"
+                  />
+                )}
+                {dropPosition === 'after' && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -bottom-1 inset-x-2 h-0.5 rounded-full bg-[#4F46E5]"
+                  />
+                )}
+                <button
+                  {...reorder.getHandleProps(exIdx, ex.name)}
+                  className="flex h-11 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--text-soft)] hover:text-[var(--text)] cursor-grab active:cursor-grabbing outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                >
+                  <GripVertical className="h-4 w-4" aria-hidden="true" />
+                </button>
+                <span className="w-5 shrink-0 text-center text-[11px] font-bold tabular-nums text-[var(--text-faint)]">
+                  {String(exIdx + 1).padStart(2, '0')}
+                </span>
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10 text-[#4F46E5] dark:text-indigo-300">
+                  <GymExerciseArtwork
+                    name={ex.name}
+                    equipment={ex.equipment || (ex.barWeight && ex.barWeight > 0 ? 'barra' : undefined)}
+                    icon={ex.icon || undefined}
+                    compact
+                  />
+                </span>
+                <span className="min-w-0 flex-1 truncate text-sm font-semibold text-[var(--text)]">
+                  {ex.name}
+                </span>
+                <span className="shrink-0 text-xs font-medium tabular-nums text-[var(--text-soft)] pr-1">
+                  {setsCount}×{reps} · {loadLabel}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {exercises.map((ex, exIdx) => {
+            const exEq = ex.equipment || (ex.barWeight && ex.barWeight > 0 ? 'barra' : 'mancuerna');
+            const hasCustomRest = ex.restSecondsMode === 'custom'
+              || (ex.restSecondsMode === undefined && typeof ex.restSeconds === 'number' && ex.restSeconds !== 90);
+            const isRestDisabled = ex.restSecondsMode === 'disabled' || ex.timerEnabled === false;
+            const exerciseIconKey = `${templateId}-${ex.id || exIdx}`;
+            const isIconPickerOpen = openExerciseIconKey === exerciseIconKey;
+            const selectedIconOption = ex.icon
+              ? GYM_EXERCISE_ICON_OPTIONS.find((opt) => opt.id === ex.icon)
+              : null;
+            const itemProps = reorder.getItemProps(exIdx);
+            const isDraggingCard = itemProps['data-dragging'] === 'true';
+            const dropPosition = itemProps['data-drop-position'];
+
+            return (
+              <section
+                key={ex.id || exIdx}
+                {...itemProps}
+                className={`relative rounded-2xl bg-[var(--card)] p-3 shadow-xs transition-all sm:p-4 ${
+                  isDraggingCard
+                    ? 'ring-2 ring-[#4F46E5] shadow-lg scale-[1.005]'
+                    : 'ring-1 ring-inset ring-[var(--border)]'
+                }`}
+              >
+                {dropPosition === 'before' && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-1.5 inset-x-3 h-0.5 rounded-full bg-[#4F46E5]"
+                  />
+                )}
+                {dropPosition === 'after' && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -bottom-1.5 inset-x-3 h-0.5 rounded-full bg-[#4F46E5]"
+                  />
+                )}
+                <div className="flex items-center gap-2">
+                  {exercises.length > 1 && (
+                    <button
+                      {...reorder.getHandleProps(exIdx, ex.name)}
+                      className="-ml-1 flex h-11 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-soft)] hover:text-[var(--text)] cursor-grab active:cursor-grabbing outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                    >
+                      <GripVertical className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onToggleExerciseIconKey(exerciseIconKey)}
+                    title="Elegir icono para este ejercicio"
+                    aria-label={`Elegir icono de ${ex.name}`}
+                    aria-expanded={isIconPickerOpen}
+                    className={`relative flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl transition-all outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${
+                      isIconPickerOpen || ex.icon
+                        ? 'bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 ring-2 ring-[#4F46E5]'
+                        : 'bg-indigo-500/10 text-[#4F46E5] dark:text-indigo-300 hover:ring-2 hover:ring-[#4F46E5]/50'
+                    }`}
+                  >
+                    <GymExerciseArtwork
+                      name={ex.name}
+                      equipment={ex.equipment || (ex.barWeight && ex.barWeight > 0 ? 'barra' : undefined)}
+                      icon={ex.icon || undefined}
+                      compact
+                    />
+                    <span className="absolute -bottom-1 -right-1 rounded-md bg-[var(--card)] px-1 text-[9px] font-black tabular-nums text-[var(--text-faint)] ring-1 ring-[var(--border)]">
+                      {String(exIdx + 1).padStart(2, '0')}
+                    </span>
+                  </button>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h4 className="break-words text-sm font-bold text-[var(--text)]">{ex.name}</h4>
+                      <button
+                        type="button"
+                        onClick={() => onToggleExerciseIconKey(exerciseIconKey)}
+                        aria-pressed={isIconPickerOpen}
+                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                          isIconPickerOpen || ex.icon
+                            ? 'bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 ring-1 ring-indigo-500/30'
+                            : 'bg-[var(--surface-muted)] text-[var(--text-soft)] hover:text-[var(--text)]'
+                        }`}
+                        title="Cambiar icono del ejercicio"
+                      >
+                        <AppIcon name="sparkles" className="h-3 w-3" />
+                        <span>{selectedIconOption ? selectedIconOption.label : 'Icono'}</span>
+                      </button>
+                    </div>
+                    <p className="mt-0.5 text-xs text-[var(--text-soft)]">{ex.muscleGroup || 'Sin grupo muscular'}</p>
+                  </div>
+                </div>
+
+                {isIconPickerOpen && (
+                  <div className="mt-3 rounded-xl border border-[var(--border)] bg-[var(--surface-muted)]/60 p-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-pressed={!ex.icon}
+                        onClick={() => onUpdateExercise(exIdx, { icon: undefined })}
+                        className={`inline-flex h-10 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                          !ex.icon
+                            ? 'bg-[#4F46E5] text-white shadow-xs'
+                            : 'bg-[var(--card)] text-[var(--text-soft)] hover:text-[var(--text)]'
+                        }`}
+                      >
+                        <AppIcon name="sparkles" className="h-3.5 w-3.5" />
+                        Automático
+                      </button>
+                      <span className="hidden h-5 w-px bg-[var(--border)] sm:inline-block" aria-hidden="true" />
+                      {GYM_EXERCISE_ICON_OPTIONS.map((opt) => {
+                        const isSelectedIcon = ex.icon === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            title={opt.label}
+                            aria-label={opt.label}
+                            aria-pressed={isSelectedIcon}
+                            onClick={() => onUpdateExercise(exIdx, { icon: opt.id })}
+                            className={`flex h-10 w-10 items-center justify-center rounded-xl transition-all cursor-pointer ${
+                              isSelectedIcon
+                                ? 'bg-indigo-500/15 text-indigo-600 ring-2 ring-indigo-500 dark:text-indigo-300'
+                                : 'bg-[var(--card)] text-[var(--text-soft)] hover:bg-[var(--border)] hover:text-[var(--text)]'
+                            }`}
+                          >
+                            <GymIcon icon={opt.id} decorative className="h-7 w-7" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1.5fr)]">
+                  <label className="text-xs font-medium text-[var(--text-soft)]">
+                    Series
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      max={20}
+                      value={ex.sets.length || 1}
+                      onChange={(event) => onConfigureExercise(exIdx, {
+                        setsCount: Number(event.target.value),
+                      })}
+                      className="celestian-clean-field mt-1 min-h-11 w-full rounded-xl border border-transparent bg-[var(--surface-muted)] px-3 text-sm font-semibold tabular-nums text-[var(--text)]"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-[var(--text-soft)]">
+                    Reps
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      max={1000}
+                      value={ex.sets[0]?.reps || 10}
+                      onChange={(event) => onConfigureExercise(exIdx, {
+                        reps: Number(event.target.value),
+                      })}
+                      className="celestian-clean-field mt-1 min-h-11 w-full rounded-xl border border-transparent bg-[var(--surface-muted)] px-3 text-sm font-semibold tabular-nums text-[var(--text)]"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-[var(--text-soft)]">
+                    Objetivo (kg)
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      min={0}
+                      step="0.5"
+                      value={ex.sets[0]?.weight ?? ex.weight ?? 0}
+                      onChange={(event) => onConfigureExercise(exIdx, {
+                        targetWeight: Number(event.target.value),
+                      })}
+                      className="celestian-clean-field mt-1 min-h-11 w-full rounded-xl border border-transparent bg-[var(--surface-muted)] px-3 text-sm font-semibold tabular-nums text-[var(--text)]"
+                    />
+                  </label>
+                  <div className="text-xs font-medium text-[var(--text-soft)]">
+                    <label htmlFor={`rest-mode-${templateId}-${ex.id || exIdx}`}>Descanso (s)</label>
+                    <div className="mt-1 flex items-center gap-1.5" data-inline-rest-row="true">
+                      <select
+                        id={`rest-mode-${templateId}-${ex.id || exIdx}`}
+                        value={isRestDisabled ? 'disabled' : (hasCustomRest ? 'custom' : 'inherit')}
+                        onChange={(event) => {
+                          const val = event.target.value;
+                          if (val === 'disabled') {
+                            onUpdateExercise(exIdx, {
+                              restSecondsMode: 'disabled',
+                              timerEnabled: false,
+                            });
+                          } else if (val === 'custom') {
+                            onUpdateExercise(exIdx, {
+                              restSecondsMode: 'custom',
+                              timerEnabled: true,
+                              restSeconds: ex.restSeconds && ex.restSeconds > 0 ? ex.restSeconds : defaultRestSeconds,
+                            });
+                          } else {
+                            onUpdateExercise(exIdx, {
+                              restSecondsMode: 'inherit',
+                              timerEnabled: true,
+                            });
+                          }
+                        }}
+                        className="celestian-clean-field min-h-11 min-w-0 flex-1 rounded-xl border border-transparent bg-[var(--surface-muted)] px-2 text-sm font-semibold text-[var(--text)]"
+                      >
+                        <option value="inherit">General ({defaultRestSeconds} s)</option>
+                        <option value="custom">Personalizado</option>
+                        <option value="disabled">Sin descanso</option>
+                      </select>
+                      {hasCustomRest && !isRestDisabled && (
+                        <input
+                          aria-label={`Descanso personalizado de ${ex.name} en segundos`}
+                          type="number"
+                          inputMode="numeric"
+                          min={15}
+                          max={600}
+                          step={15}
+                          value={ex.restSeconds || defaultRestSeconds}
+                          onChange={(event) => onUpdateExercise(exIdx, {
+                            restSecondsMode: 'custom',
+                            timerEnabled: true,
+                            restSeconds: Math.min(600, Math.max(15, Number(event.target.value) || defaultRestSeconds)),
+                          })}
+                          className="celestian-clean-field min-h-11 w-[72px] shrink-0 rounded-xl border border-[#4F46E5]/35 bg-[var(--bg-elevated)] px-2 text-center text-sm font-semibold tabular-nums text-[var(--text)]"
+                        />
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Compact Footer Controls */}
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2" data-exercise-footer-controls="true">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <select
+                      aria-label={`Equipamiento de ${ex.name}`}
+                      value={exEq}
+                      onChange={(e) => {
+                        const eq = e.target.value as ExerciseEquipment;
+                        const bw = eq === 'barra' ? 20 : 0;
+                        onUpdateExercise(exIdx, { equipment: eq, barWeight: bw });
+                      }}
+                      className="celestian-clean-field min-h-11 w-auto rounded-xl border border-transparent bg-[var(--surface-muted)] px-3 text-sm font-semibold text-[var(--text)] cursor-pointer"
+                    >
+                      <option value="barra">Barra</option>
+                      <option value="mancuerna">Mancuerna</option>
+                      <option value="polea">Polea</option>
+                      <option value="maquina">Máquina</option>
+                      <option value="corporal">Peso corporal</option>
+                    </select>
+
+                    {exEq === 'barra' && (
+                      <select
+                        aria-label={`Peso de barra de ${ex.name}`}
+                        value={ex.barWeight ?? 20}
+                        onChange={(e) =>
+                          onUpdateExercise(exIdx, { barWeight: Number(e.target.value) })
+                        }
+                        className="celestian-clean-field min-h-11 w-auto rounded-xl border border-transparent bg-[var(--surface-muted)] px-3 text-sm font-semibold tabular-nums text-[var(--text)] cursor-pointer"
+                      >
+                        <option value={20}>20 kg</option>
+                        <option value={15}>15 kg</option>
+                        <option value={10}>10 kg</option>
+                      </select>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onDeleteExercise(exIdx)}
+                    aria-label={`Eliminar ${ex.name}`}
+                    className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-rose-600 hover:bg-rose-500/10 dark:text-rose-400 cursor-pointer"
+                  >
+                    <AppIcon name="trash" className="h-4 w-4" />
+                    <span>Eliminar</span>
+                  </button>
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
 
 const TemplateAddExerciseForm: React.FC<TemplateAddExerciseFormProps> = ({ onAdd }) => {
   const [name, setName] = useState('');

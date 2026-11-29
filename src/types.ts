@@ -594,6 +594,7 @@ export interface GymSettings {
   autoTimerEnabled?: boolean;
   showQuickRestAdjustments?: boolean;
   allowManualRestEditing?: boolean;
+  availablePlates?: number[];
 }
 
 export interface Gym {

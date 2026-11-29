@@ -192,8 +192,8 @@ test('rutinas presenta inicio como acción principal y editor explícito', () =>
   assert.match(html, /data-gym-routines/);
   assert.match(html, /data-gym-routine-editor/);
   assert.doesNotMatch(html, /Planes guardados · las sesiones ejecutadas están en Historial/);
-  assert.match(html, /Ejercicios y objetivos/);
-  assert.match(html, /1 series · 8 reps · 70 kg/);
+  assert.doesNotMatch(html, /Ejercicios y objetivos/);
+  assert.match(html, /1 ejercicio · Lunes, Jueves/);
   assert.match(html, />Iniciar</);
   assert.match(html, /Objetivo \(kg\)/);
   assert.match(html, /Descanso \(s\)/);

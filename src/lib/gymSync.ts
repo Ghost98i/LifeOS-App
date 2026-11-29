@@ -10,6 +10,7 @@ import type {
   WeightPoint,
 } from '../types';
 import { isRoutineIconName } from '../types';
+import { normalizeAvailablePlates } from './gymPlates';
 
 const SYNC_VERSION = 2 as const;
 
@@ -458,6 +459,13 @@ function mergeGymSettings(local?: Gym['settings'], remote?: Gym['settings'], bas
     allowManualRestEditing: remote?.allowManualRestEditing !== undefined && remote.allowManualRestEditing !== baseline?.allowManualRestEditing
       ? remote.allowManualRestEditing
       : (local?.allowManualRestEditing ?? false),
+    ...(local?.availablePlates !== undefined || remote?.availablePlates !== undefined
+      ? {
+          availablePlates: remote?.availablePlates !== undefined && !equal(remote.availablePlates, baseline?.availablePlates)
+            ? normalizeAvailablePlates(remote.availablePlates)
+            : normalizeAvailablePlates(local?.availablePlates),
+        }
+      : {}),
   };
 }
 

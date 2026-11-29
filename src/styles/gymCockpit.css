@@ -244,14 +244,31 @@
 }
 .c-warmup-pill:hover > span { border-color: var(--gym-visual-accent); color: var(--gym-visual-accent); }
 
-/* Series Strip */
-.c-series-strip { display: flex; gap: 8px; overflow-x: auto; padding-top: 2px; padding-bottom: 2px; scrollbar-width: thin; }
+/* Series Strip — single horizontal row with clean scroll snap and no orphan '+' row */
+.c-series-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.c-series-strip::-webkit-scrollbar { display: none; }
 .c-set-pill {
-  display: flex; flex: 1 0 auto; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  display: flex; flex: 0 0 auto; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  scroll-snap-align: start;
   min-width: 90px; min-height: 60px; padding: 8px 10px;
   border: 1px solid var(--border); border-radius: 12px;
   color: var(--text); background: var(--card-subtle); cursor: pointer;
   transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease, transform 90ms ease;
+}
+.c-set-pill.c-set-pill-add {
+  min-width: 52px;
+  padding-inline: 12px;
 }
 .c-set-pill:active { transform: translateY(1px); }
 .c-set-pill:hover { border-color: var(--gym-visual-accent); }
@@ -533,8 +550,8 @@
 
 @container gym-page (min-width: 960px) {
   .c-load-grid { width: 100%; }
-  .c-set-pill { flex: 0 0 auto; min-width: 112px; }
-  .c-series-strip { flex-wrap: wrap; }
+  .c-set-pill { flex: 0 0 auto; min-width: 108px; }
+  .c-set-pill.c-set-pill-add { min-width: 56px; }
 }
 @container gym-page (min-width: 1120px) {
   .gym-routine-list {

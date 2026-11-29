@@ -42,7 +42,7 @@ for (const [label, effectiveCompleted, expectedCount, expectedVolume] of [
       ] },
     });
     assert.ok(html.includes(`${expectedCount} series realizadas`));
-    assert.ok(html.includes(`Volumen efectivo: ${expectedVolume} kg (sin aproximaciones)`));
+    assert.ok(html.includes(`Volumen: ${expectedVolume} kg`));
     assert.doesNotMatch(html, /kg realizados/);
   });
 }
@@ -92,7 +92,7 @@ test('all registered gym SVGs exist locally and retain a usable SVG viewBox', ()
 test('no matching previous set is not falsely described as a first session', () => {
   const html = renderEditor({ previousSet: null, previousSessionBest: '60 kg × 8' });
   assert.match(html, /Sin referencia para esta serie/);
-  assert.match(html, /Mejor serie efectiva de esa sesión: 60 kg × 8/);
+  assert.match(html, /Mejor:.*60 kg × 8/);
   assert.doesNotMatch(html, /Primera sesión/);
 });
 
