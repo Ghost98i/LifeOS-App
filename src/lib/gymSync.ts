@@ -220,6 +220,140 @@ function collectMutationPaths(before: Gym, after: Gym): { changed: Set<string>; 
   return { changed, deleted };
 }
 
+const MAX_GYM_SYNC_FIELDS = 1500;
+const MAX_GYM_SYNC_TOMBSTONES = 1500;
+const RECENT_GYM_SESSIONS_META_WINDOW = 15;
+
+function compareMetadataEntries(a: [string, GymRevision], b: [string, GymRevision]): number {
+  return (b[1].counter - a[1].counter) || a[0].localeCompare(b[0]);
+}
+
+/**
+ * Bounds `gym._sync` metadata deterministically so long workout histories (65–5,000+ sessions)
+ * never bloat Firestore documents or localStorage, while preserving:
+ * - Strict Lamport `clock` monotonicity
+ * - Full field revisions for active & recent sessions, templates, rest days, and recent edits
+ * - All post-tombstone recreation proofs (`counter > tombstone.counter`)
+ */
+export function compactGymSyncMetadata(
+  gym: Pick<Gym, 'sessions' | '_sync'>,
+  rawMeta?: GymSyncMetadata
+): GymSyncMetadata | undefined {
+  const meta = normalizeGymSyncMetadata(rawMeta ?? gym._sync);
+  if (!meta) return undefined;
+
+  const fieldEntries = Object.entries(meta.fields);
+  const tombstoneEntries = Object.entries(meta.tombstones);
+  const sessions = Array.isArray(gym.sessions) ? gym.sessions : [];
+
+  if (
+    fieldEntries.length <= MAX_GYM_SYNC_FIELDS &&
+    tombstoneEntries.length <= MAX_GYM_SYNC_TOMBSTONES &&
+    sessions.length <= RECENT_GYM_SESSIONS_META_WINDOW
+  ) {
+    return meta;
+  }
+
+  let keptTombstones: Record<string, GymRevision>;
+  if (tombstoneEntries.length <= MAX_GYM_SYNC_TOMBSTONES) {
+    keptTombstones = { ...meta.tombstones };
+  } else {
+    const entityLevel: Array<[string, GymRevision]> = [];
+    const nested: Array<[string, GymRevision]> = [];
+    for (const entry of tombstoneEntries) {
+      const [path] = entry;
+      const isTopEntity =
+        (path.startsWith('session/') && !path.includes('/exercise/')) ||
+        (path.startsWith('template/') && !path.includes('/exercise/'));
+      if (isTopEntity) entityLevel.push(entry);
+      else nested.push(entry);
+    }
+    entityLevel.sort(compareMetadataEntries);
+    nested.sort(compareMetadataEntries);
+    const selected = [...entityLevel, ...nested].slice(0, MAX_GYM_SYNC_TOMBSTONES);
+    keptTombstones = Object.fromEntries(selected);
+  }
+
+  const protectedSessionIds = new Set<string>();
+  const recentSessions = [...sessions]
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || a.id.localeCompare(b.id));
+  for (let i = 0; i < recentSessions.length; i++) {
+    const s = recentSessions[i];
+    if (i < RECENT_GYM_SESSIONS_META_WINDOW || s.status === 'active') {
+      protectedSessionIds.add(part(s.id));
+    }
+  }
+
+  const tombstoneList = Object.entries(keptTombstones);
+  const isPostTombstoneRecreation = (fieldPath: string, rev: GymRevision): boolean => {
+    for (const [tombPath, tombRev] of tombstoneList) {
+      if (rev.counter > tombRev.counter && (fieldPath === `${tombPath}/$entity` || fieldPath.startsWith(`${tombPath}/`))) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const recreations: Array<[string, GymRevision]> = [];
+  const pinned: Array<[string, GymRevision]> = [];
+  const historical: Array<[string, GymRevision]> = [];
+
+  for (const entry of fieldEntries) {
+    const [path, rev] = entry;
+    if (tombstoneList.length > 0 && isPostTombstoneRecreation(path, rev)) {
+      recreations.push(entry);
+      continue;
+    }
+    if (path.startsWith('template/') || path.startsWith('restDay/')) {
+      pinned.push(entry);
+      continue;
+    }
+    if (path.startsWith('session/')) {
+      const rest = path.slice('session/'.length);
+      const slashIdx = rest.indexOf('/');
+      const encodedId = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+      if (protectedSessionIds.has(encodedId)) {
+        pinned.push(entry);
+      } else {
+        historical.push(entry);
+      }
+      continue;
+    }
+    // weight/* and measurement/*
+    historical.push(entry);
+  }
+
+  recreations.sort(compareMetadataEntries);
+  pinned.sort(compareMetadataEntries);
+  historical.sort(compareMetadataEntries);
+
+  const selectedFields: Array<[string, GymRevision]> = [];
+  const pushUpToBudget = (source: Array<[string, GymRevision]>, ignoreCap = false) => {
+    for (const entry of source) {
+      if (!ignoreCap && selectedFields.length >= MAX_GYM_SYNC_FIELDS) break;
+      selectedFields.push(entry);
+    }
+  };
+
+  pushUpToBudget(recreations, true);
+  pushUpToBudget(pinned);
+  // Keep recent historical edits only while under a tight share of budget, pruning bulk old completed sessions
+  const recentHistoricalWindow = Math.max(0, Math.min(250, MAX_GYM_SYNC_FIELDS - selectedFields.length));
+  for (let i = 0; i < historical.length && i < recentHistoricalWindow; i++) {
+    const entry = historical[i];
+    if (meta.clock - entry[1].counter <= 50 || !entry[0].startsWith('session/')) {
+      selectedFields.push(entry);
+    }
+  }
+
+  return {
+    version: SYNC_VERSION,
+    clock: meta.clock,
+    fields: Object.fromEntries(selectedFields),
+    tombstones: keptTombstones,
+  };
+}
+
 /** Assigns one Lamport revision to every real Gym change in a single UI action. */
 export function stampGymMutation(before: Gym, after: Gym, deviceId: string): GymRevision | null {
   const { changed, deleted } = collectMutationPaths(before, after);
@@ -238,7 +372,12 @@ export function stampGymMutation(before: Gym, after: Gym, deviceId: string): Gym
   const tombstones = { ...current.tombstones };
   for (const path of changed) fields[path] = revision;
   for (const path of deleted) tombstones[path] = revision;
-  after._sync = { version: SYNC_VERSION, clock: revision.counter, fields, tombstones };
+  after._sync = compactGymSyncMetadata(after, {
+    version: SYNC_VERSION,
+    clock: revision.counter,
+    fields,
+    tombstones,
+  });
   return revision;
 }
 
@@ -486,6 +625,7 @@ export function mergeGymState(
   const templates = mergeCollection(local.routineTemplates || [], remote.routineTemplates || [], baseline?.routineTemplates || [],
     (template) => template.id, gymSyncPath.template, (l, r, b, path) => mergeTemplate(l, r, b, path, context), context)
     .sort((a, b) => a.id.localeCompare(b.id));
+  const compactedMeta = mergedMeta ? compactGymSyncMetadata({ sessions, _sync: mergedMeta }, mergedMeta) : undefined;
   return {
     sessions,
     weight: mergeDatePoints<WeightPoint>(local.weight || [], remote.weight || [], baseline?.weight || [], gymSyncPath.weight, 'kg', context),
@@ -494,6 +634,6 @@ export function mergeGymState(
     restDays: mergeRestDays(local.restDays || [], remote.restDays || [], baseline?.restDays || [], context),
     activeTimer: null,
     settings: mergeGymSettings(local.settings, remote.settings, baseline?.settings),
-    ...(mergedMeta ? { _sync: mergedMeta } : {}),
+    ...(compactedMeta ? { _sync: compactedMeta } : {}),
   };
 }

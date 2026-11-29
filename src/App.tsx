@@ -199,11 +199,18 @@ export default function App() {
   }, [cloudRuntime]);
 
   const effectiveCloudUserId = cloudUser?.uid || storageUserId;
-  const loadedCryptoSession = getCloudRuntime()?.cryptoCore.cryptoSession;
-  const isCryptoLockError = (syncStatus === 'error' || syncStatus === 'locked') && (
-    Boolean(syncErrorMessage && (syncErrorMessage.includes('Desbloqueá la sesión') || syncErrorMessage.toLowerCase().includes('desbloqueá') || syncErrorMessage.toLowerCase().includes('sesión'))) ||
-    Boolean(effectiveCloudUserId && !(loadedCryptoSession?.isUnlocked(effectiveCloudUserId) ?? false) && hasWrappedKeyEnvelopeLocal(effectiveCloudUserId))
+  const loadedCloudRuntime = getCloudRuntime();
+  const loadedCryptoSession = loadedCloudRuntime?.cryptoCore.cryptoSession;
+  const isVaultCurrentlyUnlocked = Boolean(
+    effectiveCloudUserId && (loadedCryptoSession?.isUnlocked(effectiveCloudUserId) ?? false)
   );
+  const isCryptoLockError = loadedCloudRuntime
+    ? loadedCloudRuntime.cloudSync.shouldShowVaultLockBanner({
+        syncStatus,
+        syncErrorMessage,
+        isVaultUnlocked: isVaultCurrentlyUnlocked,
+      })
+    : !isVaultCurrentlyUnlocked && syncStatus === 'locked' && (!syncErrorMessage || syncErrorMessage.toLowerCase().includes('desbloqueá la sesión'));
 
   const [cloudConflict, setCloudConflict] = useState<{
     remoteState: LifeOSState;
@@ -713,6 +720,7 @@ export default function App() {
         CloudSyncSuspendedError,
         CloudRevisionConflict,
         CloudProtocolConflict,
+        VaultLockedSyncError,
         ResaleRevisionConflict,
         ResaleProtocolConflict,
         isFirestorePermissionDenied,
@@ -979,7 +987,18 @@ export default function App() {
       .catch((err) => {
         if (!isCurrentSession() || err instanceof CloudSyncSuspendedError || isCloudSyncSuspended()) return;
         console.error('[CloudSync] Guarded write failed:', err);
-        setSyncErrorMessage(err instanceof Error ? err.message : String(err || ''));
+        const errMessage = err instanceof Error ? err.message : String(err || '');
+        setSyncErrorMessage(errMessage);
+        if (err instanceof VaultLockedSyncError) {
+          modules.forEach((mod) => {
+            failedSyncModulesRef.current.add(mod);
+            queuedModulesRef.current.add(mod);
+          });
+          queuedStateRef.current = currentState;
+          setFailedSyncModules([...failedSyncModulesRef.current]);
+          setSyncStatus('locked');
+          return;
+        }
         if (err instanceof ResaleProtocolConflict && modules.includes('resale')) {
           blockResaleConflict(modules, err.message, undefined, undefined, expectedRevisions);
           return;
@@ -1403,6 +1422,8 @@ export default function App() {
         saveCloudBaselineData,
         saveSyncRecoverySnapshot,
         subscribeCloudModules,
+        rehydrateGymModuleFromChunks,
+        fetchSingleGymChunkDoc,
       },
       cryptoCore: { cryptoSession, decodeCloudModuleData },
       deviceTrust: { tryUnlockWithDeviceTrust },
@@ -1685,9 +1706,37 @@ export default function App() {
               continue;
             }
 
+            let headData: unknown = decodeRes.data;
+            if (head.module === 'gym') {
+              const rehydrated = await rehydrateGymModuleFromChunks(
+                decodeRes.data,
+                snapshot.gymChunks || [],
+                cloudUser.uid,
+                sessionKey,
+                (docId) => fetchSingleGymChunkDoc(cloudUser.uid, docId)
+              );
+              if (!isCurrentSession() || currentSeq !== snapshotSeq) return;
+              if (rehydrated.status === 'locked') {
+                hasLockedModule = true;
+                failedSyncModulesRef.current.add('gym');
+                continue;
+              }
+              if (rehydrated.status === 'corrupted') {
+                console.error(`[CryptoSync] Error de integridad al decodificar fragmento “${rehydrated.docId}”: ${rehydrated.reasonCode || 'DECRYPT_FAILED'}`);
+                hasCorruptedModule = true;
+                failedSyncModulesRef.current.add('gym');
+                continue;
+              }
+              if (rehydrated.status === 'incomplete') {
+                // Skip applying partial gym state while historical chunks are still arriving
+                continue;
+              }
+              headData = rehydrated.data;
+            }
+
             decodedHeads.push({
               module: head.module,
-              data: decodeRes.data,
+              data: headData,
               revision: head.revision,
               parentRevision: head.parentRevision,
               deviceId: head.deviceId,
@@ -2623,9 +2672,10 @@ export default function App() {
   };
 
   const handleCryptoUnlocked = () => {
+    const wasLocked = syncStatus === 'locked';
     setSyncErrorMessage(null);
     handleRetrySync();
-    if (syncStatus === 'locked' || failedSyncModules.length > 0) {
+    if (wasLocked) {
       void handleForceSync();
     }
   };
@@ -3268,7 +3318,9 @@ export default function App() {
                 <span className="mt-0.5 block">
                   {isCryptoLockError
                     ? 'Ingresá tu contraseña de bóveda o código de respaldo para volver a sincronizar.'
-                    : 'Siguen guardados en este dispositivo. No vuelvas a cargarlos en otro lado: reintentá la sincronización.'}
+                    : syncErrorMessage
+                      ? `${syncErrorMessage} Siguen guardados en este dispositivo; reintentá la sincronización.`
+                      : 'Siguen guardados en este dispositivo. No vuelvas a cargarlos en otro lado: reintentá la sincronización.'}
                 </span>
               </div>
               {isCryptoLockError ? (
