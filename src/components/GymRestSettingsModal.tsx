@@ -110,6 +110,7 @@ export const GymRestSettingsModal: React.FC<GymRestSettingsModalProps> = ({
       restBetweenExercisesSeconds: Math.min(600, Math.max(15, exerciseRest || 180)),
       showQuickRestAdjustments: showQuickAdjustments,
       allowManualRestEditing: allowManualEditing,
+      availablePlates: settings.availablePlates,
     });
     if (saved === false) { setSaveError(true); return; }
     setRestNotificationEnabled(notifyOnRestEnd);

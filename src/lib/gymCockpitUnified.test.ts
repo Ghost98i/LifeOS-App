@@ -247,7 +247,7 @@ test('Cockpit 4: Continuación hacia la siguiente serie presenta valores listos 
 
   assert.match(html, /value="82\.5"/);
   assert.match(html, /value="8"/);
-  assert.match(html, /Completar serie 2 · 82\.5 kg × 8/);
+  assert.match(html.replace(/<[^>]+>/g, ''), /Completar serie 2 · 82\.5 kg × 8/);
 });
 
 test('Cockpit 5: Corrección y desmarcado sin duplicaciones en la semántica del store', () => {
@@ -410,13 +410,13 @@ test('Cockpit 8: Aproximaciones frente a series efectivas reflejan distinción v
   assert.match(html, /Aprox\./); // Readable label for warmup
 });
 
-test('Cockpit 9: Diferentes tipos de equipamiento presentan descripciones coherentes', () => {
-  const equipments: Array<{ eq: ExerciseEquipment; weight: number; barWeight: number; expected: RegExp }> = [
-    { eq: 'barra', weight: 80, barWeight: 20, expected: /30 kg por lado · barra de 20 kg/ },
-    { eq: 'mancuerna', weight: 24, barWeight: 0, expected: /Mancuerna de 24 kg/ },
-    { eq: 'polea', weight: 45, barWeight: 0, expected: /Polea · 45 kg/ },
-    { eq: 'maquina', weight: 70, barWeight: 0, expected: /Máquina · 70 kg/ },
-    { eq: 'corporal', weight: 10, barWeight: 0, expected: /Peso corporal \+ 10 kg/ },
+test('Cockpit 9: Diferentes tipos de equipamiento presentan tira viva de discos solo en barra y ocultan la tira en otros equipos', () => {
+  const equipments: Array<{ eq: ExerciseEquipment; weight: number; barWeight: number; expectPlateStrip: boolean }> = [
+    { eq: 'barra', weight: 80, barWeight: 20, expectPlateStrip: true },
+    { eq: 'mancuerna', weight: 24, barWeight: 0, expectPlateStrip: false },
+    { eq: 'polea', weight: 45, barWeight: 0, expectPlateStrip: false },
+    { eq: 'maquina', weight: 70, barWeight: 0, expectPlateStrip: false },
+    { eq: 'corporal', weight: 10, barWeight: 0, expectPlateStrip: false },
   ];
 
   for (const item of equipments) {
@@ -467,7 +467,13 @@ test('Cockpit 9: Diferentes tipos de equipamiento presentan descripciones cohere
       })
     );
 
-    assert.match(html, item.expected);
+    if (item.expectPlateStrip) {
+      assert.match(html, /data-live-plate-strip="true"/);
+      assert.match(html, /Barra 20 kg[\s\S]*·[\s\S]*30 kg\/lado/);
+      assert.match(html, />25<.*>5</);
+    } else {
+      assert.doesNotMatch(html, /data-live-plate-strip="true"/);
+    }
   }
 });
 
@@ -601,13 +607,13 @@ test('Cockpit 12: Saltear ejercicio 3 y completar el 4 muestra anticipación hac
   assert.doesNotMatch(html, /Finalizar sesión →/);
   assert.doesNotMatch(html, /data-workout-all-completed/);
 
-  // Summary highlights pending exercise and exercise list distinguishes completed vs pending
+  // Summary highlights pending exercise and exercise list distinguishes completed vs pending without redundant Pendiente badge
   assert.match(html, /Después: Prensa de piernas/);
   assert.match(html, /Lista de ejercicios \(3\/4 completados\)/);
   assert.match(html, /data-exercise-status="completed"/);
   assert.match(html, /data-exercise-status="pending"/);
-  assert.match(html, /Listo/);
-  assert.match(html, /Pendiente/);
+  assert.match(html, />Listo</);
+  assert.doesNotMatch(html, />Pendiente</);
 });
 
 test('Cockpit 13: Al completar el 100% de las series la sesión sigue abierta con controles para agregar series/ejercicios y botón destacado de Finalizar entrenamiento', () => {

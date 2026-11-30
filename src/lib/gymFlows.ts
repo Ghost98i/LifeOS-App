@@ -35,6 +35,7 @@ import {
   propagateExerciseConfiguration,
 } from './gymMigration';
 import { gymSyncPath } from './gymSync';
+import { DEFAULT_AVAILABLE_PLATES, normalizeAvailablePlates } from './gymPlates';
 import { recordEntityDeletion } from './syncMerge';
 
 export function getActiveGymSession(gym: Gym, _referenceDate?: string): GymSession | null {
@@ -321,6 +322,7 @@ export interface AddExerciseToSessionInput {
   barWeight?: number;
   initialWeight?: number;
   initialReps?: number;
+  insertAtIndex?: number;
 }
 
 export function addExerciseToGymSession(
@@ -358,7 +360,7 @@ export function addExerciseToGymSession(
         completed: false,
       }));
 
-  session.exercises.push({
+  const newExercise: Exercise = {
     id: uid(),
     name,
     equipment,
@@ -368,7 +370,161 @@ export function addExerciseToGymSession(
     timerEnabled: true,
     sets,
     weight: startWeight,
-  });
+  };
+
+  if (
+    typeof input.insertAtIndex === 'number'
+    && Number.isInteger(input.insertAtIndex)
+    && input.insertAtIndex >= 0
+    && input.insertAtIndex <= session.exercises.length
+  ) {
+    session.exercises.splice(input.insertAtIndex, 0, newExercise);
+    if (gym.activeTimer?.sessionId === sessionId) {
+      if (typeof gym.activeTimer.exerciseIndex === 'number' && gym.activeTimer.exerciseIndex >= input.insertAtIndex) {
+        gym.activeTimer.exerciseIndex += 1;
+      }
+      if (typeof gym.activeTimer.targetExerciseIndex === 'number' && gym.activeTimer.targetExerciseIndex >= input.insertAtIndex) {
+        gym.activeTimer.targetExerciseIndex += 1;
+      }
+    }
+  } else {
+    session.exercises.push(newExercise);
+  }
+  return true;
+}
+
+function remapIndexAfterMove(index: number | undefined, fromIndex: number, toIndex: number): number | undefined {
+  if (typeof index !== 'number') return index;
+  if (index === fromIndex) return toIndex;
+  if (fromIndex < toIndex && index > fromIndex && index <= toIndex) return index - 1;
+  if (toIndex < fromIndex && index >= toIndex && index < fromIndex) return index + 1;
+  return index;
+}
+
+export function reorderGymSessionExercise(
+  gym: Gym,
+  sessionId: string,
+  fromIndex: number,
+  toIndex: number
+): boolean {
+  const session = gym.sessions.find((candidate) => candidate.id === sessionId);
+  if (
+    !session
+    || !Number.isInteger(fromIndex)
+    || !Number.isInteger(toIndex)
+    || fromIndex < 0
+    || toIndex < 0
+    || fromIndex >= session.exercises.length
+    || toIndex >= session.exercises.length
+    || fromIndex === toIndex
+  ) {
+    return false;
+  }
+  const [moved] = session.exercises.splice(fromIndex, 1);
+  session.exercises.splice(toIndex, 0, moved);
+  if (gym.activeTimer?.sessionId === sessionId) {
+    gym.activeTimer.exerciseIndex = remapIndexAfterMove(gym.activeTimer.exerciseIndex, fromIndex, toIndex);
+    gym.activeTimer.targetExerciseIndex = remapIndexAfterMove(gym.activeTimer.targetExerciseIndex, fromIndex, toIndex);
+  }
+  return true;
+}
+
+function exerciseMatchKey(exercise: Exercise): string {
+  return exercise.id?.trim() || exercise.name.trim().toLocaleLowerCase();
+}
+
+function normalizedExerciseTitle(name: string): string {
+  return name.trim().toLocaleLowerCase();
+}
+
+function matchExerciseToTemplate(sessionEx: Exercise, templateExercises: Exercise[]): Exercise | undefined {
+  if (sessionEx.id) {
+    const byId = templateExercises.find((candidate) => candidate.id === sessionEx.id);
+    if (byId) return byId;
+  }
+  const title = normalizedExerciseTitle(sessionEx.name);
+  return templateExercises.find((candidate) => normalizedExerciseTitle(candidate.name) === title);
+}
+
+export function findMatchingRoutineTemplateForSession(
+  gym: Gym,
+  session: GymSession | null | undefined
+): RoutineTemplate | null {
+  if (!session || !Array.isArray(gym.routineTemplates) || gym.routineTemplates.length === 0) return null;
+  const label = session.weekLabel?.trim().toLocaleLowerCase();
+  if (label) {
+    const exact = gym.routineTemplates.find((template) => template.name.trim().toLocaleLowerCase() === label);
+    if (exact && exact.exercises.length > 0) return exact;
+  }
+  let bestTemplate: RoutineTemplate | null = null;
+  let bestMatches = 0;
+  for (const template of gym.routineTemplates) {
+    if (template.exercises.length < 2) continue;
+    let matches = 0;
+    for (const ex of session.exercises) {
+      if (matchExerciseToTemplate(ex, template.exercises)) matches += 1;
+    }
+    if (matches >= 2 && matches > bestMatches) {
+      bestMatches = matches;
+      bestTemplate = template;
+    }
+  }
+  return bestTemplate;
+}
+
+export function doesSessionOrderDifferFromTemplate(
+  session: GymSession | null | undefined,
+  template: RoutineTemplate | null | undefined
+): boolean {
+  if (!session || !template || template.exercises.length < 2 || session.exercises.length < 2) return false;
+  const sessionSharedKeys: string[] = [];
+  const matchedTemplateKeys = new Set<string>();
+
+  for (const ex of session.exercises) {
+    const matched = matchExerciseToTemplate(ex, template.exercises);
+    if (!matched) continue;
+    const key = exerciseMatchKey(matched);
+    if (!matchedTemplateKeys.has(key)) {
+      matchedTemplateKeys.add(key);
+      sessionSharedKeys.push(key);
+    }
+  }
+
+  if (sessionSharedKeys.length < 2) return false;
+  const templateSharedKeys = template.exercises
+    .map(exerciseMatchKey)
+    .filter((key) => matchedTemplateKeys.has(key));
+
+  if (templateSharedKeys.length !== sessionSharedKeys.length) return false;
+  return sessionSharedKeys.some((key, index) => key !== templateSharedKeys[index]);
+}
+
+export function syncSessionOrderToTemplate(
+  gym: Gym,
+  sessionId: string,
+  templateId: string
+): boolean {
+  const session = gym.sessions.find((candidate) => candidate.id === sessionId);
+  const template = gym.routineTemplates.find((candidate) => candidate.id === templateId);
+  if (!session || !template || template.exercises.length < 2) return false;
+
+  const remaining = [...template.exercises];
+  const reordered: Exercise[] = [];
+
+  for (const sessionEx of session.exercises) {
+    const matched = matchExerciseToTemplate(sessionEx, remaining);
+    if (!matched) continue;
+    const idx = remaining.indexOf(matched);
+    if (idx >= 0) {
+      remaining.splice(idx, 1);
+      reordered.push(matched);
+    }
+  }
+
+  reordered.push(...remaining);
+  const changed = reordered.some((ex, idx) => ex !== template.exercises[idx]);
+  if (!changed) return false;
+  template.exercises = reordered;
   return true;
 }
 
@@ -495,6 +651,7 @@ export const DEFAULT_GYM_SETTINGS: Required<GymSettings> = {
   autoTimerEnabled: true,
   showQuickRestAdjustments: true,
   allowManualRestEditing: false,
+  availablePlates: [...DEFAULT_AVAILABLE_PLATES],
 };
 
 export function getGymSettings(gym?: Gym | null): Required<GymSettings> {
@@ -515,6 +672,7 @@ export function getGymSettings(gym?: Gym | null): Required<GymSettings> {
     allowManualRestEditing: settings?.allowManualRestEditing !== undefined
       ? Boolean(settings.allowManualRestEditing)
       : DEFAULT_GYM_SETTINGS.allowManualRestEditing,
+    availablePlates: normalizeAvailablePlates(settings?.availablePlates),
   };
 }
 

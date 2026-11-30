@@ -11,6 +11,7 @@ import {
   type RoutineTemplate,
 } from '../types';
 import { isGymIconName } from './gymIconRegistry';
+import { normalizeAvailablePlates } from './gymPlates';
 import { normalizeGymSyncMetadata } from './gymSync';
 
 interface LegacyExercise {
@@ -404,6 +405,9 @@ export function migrateGym(value: unknown): Gym {
     allowManualRestEditing: rawSettings?.allowManualRestEditing !== undefined
       ? Boolean(rawSettings.allowManualRestEditing)
       : false,
+    ...(rawSettings?.availablePlates !== undefined
+      ? { availablePlates: normalizeAvailablePlates(rawSettings.availablePlates) }
+      : {}),
   };
   return {
     weight: Array.isArray(gym.weight) ? gym.weight as Gym['weight'] : [],

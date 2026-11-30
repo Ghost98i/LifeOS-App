@@ -192,8 +192,8 @@ test('rutinas presenta inicio como acción principal y editor explícito', () =>
   assert.match(html, /data-gym-routines/);
   assert.match(html, /data-gym-routine-editor/);
   assert.doesNotMatch(html, /Planes guardados · las sesiones ejecutadas están en Historial/);
-  assert.match(html, /Ejercicios y objetivos/);
-  assert.match(html, /1 series · 8 reps · 70 kg/);
+  assert.doesNotMatch(html, /Ejercicios y objetivos/);
+  assert.match(html, /1 ejercicio[\s\S]*·[\s\S]*Lunes, Jueves/);
   assert.match(html, />Iniciar</);
   assert.match(html, /Objetivo \(kg\)/);
   assert.match(html, /Descanso \(s\)/);
@@ -218,7 +218,7 @@ test('una rutina sin ejercicios queda identificada y no ofrece inicio directo', 
       initialTab: 'entrenar',
     })
   );
-  assert.match(html, /Sin ejercicios · Editá para empezar/);
+  assert.match(html.replace(/<[^>]+>/g, ''), /Sin ejercicios · Editá para empezar/);
   assert.match(trainingHtml, /<option[^>]*disabled=""[^>]*>Brazos · sin ejercicios<\/option>/);
   assert.doesNotMatch(html, />Iniciar<\/button>/);
   assert.equal(writes, 0);

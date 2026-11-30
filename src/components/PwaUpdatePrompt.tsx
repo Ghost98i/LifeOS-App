@@ -107,14 +107,14 @@ export const PwaUpdatePrompt: React.FC = () => {
             <button
               type="button"
               onClick={() => void updateSW(true)}
-              className="rounded-xl bg-[var(--blue)] px-3 py-1.5 text-xs font-extrabold text-white hover:opacity-90 transition cursor-pointer"
+              className="rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] px-3 py-1.5 text-xs font-extrabold text-white shadow-2xs transition cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
             >
               Actualizar
             </button>
             <button
               type="button"
               onClick={handleDismiss}
-              className="rounded-xl border border-[var(--border)] bg-[var(--surface-muted)]/50 px-3 py-1.5 text-xs font-bold text-[var(--text-soft)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)] transition cursor-pointer"
+              className="rounded-xl border border-[var(--border)] bg-[var(--surface-muted)]/50 px-3 py-1.5 text-xs font-bold text-[var(--text-soft)] hover:bg-[var(--surface-muted)] hover:text-[var(--text)] transition cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
             >
               Más tarde
             </button>
@@ -130,7 +130,7 @@ export const PwaUpdatePrompt: React.FC = () => {
             <button
               type="button"
               onClick={handleDismiss}
-              className="text-[11px] font-bold text-[var(--blue)] hover:underline cursor-pointer px-1 py-0.5"
+              className="text-[11px] font-bold text-[#4F46E5] dark:text-[#818CF8] hover:underline cursor-pointer px-1 py-0.5 outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 rounded"
             >
               Entendido
             </button>

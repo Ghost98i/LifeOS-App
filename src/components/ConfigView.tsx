@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   FileText,
   HardDrive,
   Info,
@@ -60,7 +61,12 @@ import { getDismissedAttentionItems, nextAttentionDismissalTimestamp, type Atten
 import { DismissedAttentionModal } from './DismissedAttentionModal';
 import { ListDivider, SectionHeader, SurfaceCard } from './ui/SurfacePrimitives';
 import { CelestianSwitch } from './ui/CelestianSwitch';
+import { lazyWithPreload } from '../lib/lazyWithPreload';
 import type { AttentionDismissalRecord } from '../types';
+
+const LazyFinanceExcelExportModal = lazyWithPreload(() =>
+  import('./FinanceExcelExportModal').then((module) => ({ default: module.FinanceExcelExportModal }))
+);
 
 export type ConfigTab = 'cuenta' | 'preferencias' | 'copias' | 'diagnostico';
 
@@ -288,6 +294,7 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
   const [isRestoreModalOpen, setIsRestoreModalOpen] = useState(false);
   const [isRepairModalOpen, setIsRepairModalOpen] = useState(false);
   const [isAboutModalOpen, setIsAboutModalOpen] = useState(false);
+  const [isFinanceExportOpen, setIsFinanceExportOpen] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
   useEffect(() => { setAvatarError(false); }, [cloudUser?.photoURL]);
   const [accountDiffs, setAccountDiffs] = useState<Array<{
@@ -967,6 +974,17 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
                   className="hidden"
                 />
               </label>
+
+              <button
+                type="button"
+                onPointerEnter={() => { void LazyFinanceExcelExportModal.preload(); }}
+                onFocus={() => { void LazyFinanceExcelExportModal.preload(); }}
+                onClick={() => setIsFinanceExportOpen(true)}
+                className={`${secondaryBtnClass} outline-none focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/70`}
+              >
+                <FileSpreadsheet size={15} strokeWidth={1.75} className="text-[#4F46E5] dark:text-[#818CF8]" aria-hidden="true" />
+                <span>Exportar Finanzas a Excel (.xlsx)</span>
+              </button>
             </div>
 
             {/* Slot de recuperación disponible (flat section, depth = 1) */}
@@ -1877,6 +1895,17 @@ export const ConfigView: React.FC<ConfigViewProps> = ({
         onRestoreItem={handleRestoreAttentionItem}
         onRestoreAll={handleRestoreAllDismissed}
       />
+
+      {isFinanceExportOpen && (
+        <Suspense fallback={null}>
+          <LazyFinanceExcelExportModal
+            open={isFinanceExportOpen}
+            onClose={() => setIsFinanceExportOpen(false)}
+            state={state}
+            initialPeriod="all"
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

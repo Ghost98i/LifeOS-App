@@ -15,6 +15,7 @@ import {
 } from '../types';
 import { assertCommercialTransition } from './commercialTransition';
 import { migrateGym } from './gymMigration';
+import { DEFAULT_AVAILABLE_PLATES } from './gymPlates';
 import { DEFAULT_FINANCE_CATEGORIES, normalizeCategories } from './financeCategories';
 import { isAttentionOccurrenceEligible } from './todayAttention';
 import { normalizeJobKeyDates } from './jobApplications';
@@ -505,6 +506,7 @@ export function defaultState(): LifeOSState {
         autoTimerEnabled: true,
         showQuickRestAdjustments: true,
         allowManualRestEditing: false,
+        availablePlates: [...DEFAULT_AVAILABLE_PLATES],
       },
     },
     study: {

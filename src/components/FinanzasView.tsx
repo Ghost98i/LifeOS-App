@@ -1,5 +1,7 @@
 import { PrivacyInput, PrivateFinancialText, PrivacyAmount } from './PrivacyAmount';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import { FileSpreadsheet } from 'lucide-react';
+import { lazyWithPreload } from '../lib/lazyWithPreload';
 import {
   LifeOSState,
   Transaction,
@@ -76,6 +78,9 @@ import { applyQuickAccountSetup, type QuickAccountSetupItem } from '../lib/finan
 
 const FINANCE_TRUST_DISMISSED_KEY = 'celestian-finance-trust-dismissed-v1';
 const FINANCE_QUICK_ACCOUNTS_DISMISSED_KEY = 'celestian-finance-quick-accounts-dismissed-v1';
+const LazyFinanceExcelExportModal = lazyWithPreload(() =>
+  import('./FinanceExcelExportModal').then((module) => ({ default: module.FinanceExcelExportModal }))
+);
 
 interface FinanzasViewProps {
   state: LifeOSState;
@@ -179,6 +184,8 @@ export const FinanzasView: React.FC<FinanzasViewProps> = ({
   // View Customization State (Monarch-inspired modular personalization)
   const [financeCustomization, setFinanceCustomization] = useState<FinanceViewCustomization>(loadFinanceCustomization);
   const [isCustomizeModalOpen, setIsCustomizeModalOpen] = useState(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [activeMonth, setActiveMonth] = useState<string>(() => todayISO().slice(0, 7));
 
   // Modals & Entity Forms
   const [isTxModalOpen, setIsTxModalOpen] = useState(false);
@@ -1343,8 +1350,19 @@ export const FinanzasView: React.FC<FinanzasViewProps> = ({
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                onPointerEnter={() => { void LazyFinanceExcelExportModal.preload(); }}
+                onFocus={() => { void LazyFinanceExcelExportModal.preload(); }}
+                onClick={() => setIsExportModalOpen(true)}
+                className="finance-control px-3 py-1.5 text-xs font-semibold rounded-xl border flex items-center gap-1.5 cursor-pointer transition-all min-h-[38px] outline-none focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                title="Exportar movimientos a Excel (.xlsx)"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} aria-hidden="true" />
+                <span>Exportar Excel</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setIsCategoryModalOpen(true)}
-                className="finance-control px-3 py-1.5 text-xs font-semibold rounded-xl border flex items-center gap-1.5 cursor-pointer transition-all min-h-[38px]"
+                className="finance-control px-3 py-1.5 text-xs font-semibold rounded-xl border flex items-center gap-1.5 cursor-pointer transition-all min-h-[38px] outline-none focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/70"
                 title="Administrar categorías y presupuestos"
               >
                 <AppIcon name="settings" className="h-3.5 w-3.5" />
@@ -1408,6 +1426,8 @@ export const FinanzasView: React.FC<FinanzasViewProps> = ({
           onSetBudget={handleSetBudget}
           onSetGlobalBudget={handleSetGlobalBudget}
           onOpenCategoryManager={() => setIsCategoryModalOpen(true)}
+          selectedMonth={activeMonth}
+          onSelectedMonthChange={setActiveMonth}
         />
       )}
 
@@ -2455,6 +2475,19 @@ export const FinanzasView: React.FC<FinanzasViewProps> = ({
         onUpdateState={onUpdateState}
         accountId={reconcileAccountId}
       />
+
+      {/* MODAL 9B: Exportar a Excel (.csv LatAm) */}
+      {isExportModalOpen && (
+        <Suspense fallback={null}>
+          <LazyFinanceExcelExportModal
+            open={isExportModalOpen}
+            onClose={() => setIsExportModalOpen(false)}
+            state={state}
+            initialPeriod="current_month"
+            activeMonth={activeMonth}
+          />
+        </Suspense>
+      )}
 
       {/* MODAL 10: Nueva cuenta (desde Onboarding o botón rápido) */}
       {isAddAccountModalOpen && (

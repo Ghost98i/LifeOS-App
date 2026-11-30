@@ -1,5 +1,6 @@
 @import "tailwindcss" source(none);
 @source "./";
+@source not "./**/*.test.*";
 @source "../index.html";
 @import "./assets/fonts/fonts.css";
 @import "./styles/gymCockpit.css";
@@ -34,19 +35,14 @@
   --text-secondary: #43536A;
   --text-muted: #5E6D82;
   --accent: #2563EB;
-  --semantic-success: #047857;
-  --semantic-success-bg: rgb(5 150 105 / 0.11);
   --semantic-warning: #B45309;
   --semantic-warning-bg: rgb(217 119 6 / 0.11);
-  --semantic-danger: #C6283D;
-  --semantic-danger-bg: rgb(220 38 38 / 0.1);
   --control-bg: #FFFFFF;
   --control-disabled-bg: #E7ECF2;
 
   /* Compatibility aliases consumed throughout the existing application. */
   --bg: var(--canvas);
   --bg-elevated: var(--surface-elevated);
-  --shell: #F8FAFC;
   --card: var(--surface-1);
   --card-subtle: #F7F9FC;
   --sidebar: #F8FAFC;
@@ -54,37 +50,20 @@
   --nav-mobile: rgb(252 253 255 / 0.97);
   --surface-muted: var(--surface-2);
   --surface-hover: #E3EAF2;
-  --surface-accent: rgb(37 99 235 / 0.08);
   --border-hover: var(--border-strong);
   --border-focus: var(--accent);
   --hero-bg: #E9EEF5;
-  --hero-overlay: var(--canvas);
-
-  /* Warning & Alert Semantics (Light: High-Contrast Amber/Brown) */
-  --warning-bg: rgba(245, 158, 11, 0.14);
-  --warning-bg-subtle: rgba(245, 158, 11, 0.08);
-  --warning-border: rgba(217, 119, 6, 0.42);
-  --warning-text: #78350F;
-  --warning-text-emphasis: #451A03;
-  --warning-icon: #D97706;
 
   /* High-Contrast Crisp Typography */
   --text: var(--text-primary);
   --text-soft: var(--text-secondary);
   --text-faint: var(--text-muted);
 
-  /* Vibrant Functional Accents */
+  /* Functional Accents */
   --blue: #2563EB;
   --blue-hover: #1D4ED8;
   --blue-soft: rgba(59, 130, 246, 0.12);
   --indigo: var(--accent);
-  --indigo-soft: rgba(99, 102, 241, 0.12);
-  --violet: #8B5CF6;
-  --violet-soft: rgba(139, 92, 246, 0.12);
-  --emerald: #059669;
-  --rose: #DC2626;
-  --amber: #D97706;
-  --cyan: #0891B2;
 
   /* Estado / Daily Context Dimensions (Lavender #A69AFF, Amber #F2B454, Turquoise #53CCAD) */
   --state-sleep: #5B4BD5;
@@ -109,7 +88,6 @@
   --card-shadow: 0 1px 2px rgba(15, 23, 42, 0.045), 0 4px 12px -4px rgba(15, 23, 42, 0.065), 0 14px 32px -22px rgba(15, 23, 42, 0.22);
   --card-shadow-subtle: 0 1px 2px rgba(15, 23, 42, 0.035);
   --card-shadow-hover: 0 12px 30px -20px rgba(15, 23, 42, 0.34), 0 2px 5px rgba(15, 23, 42, 0.05);
-  --card-glow: 0 0 0 1px rgba(37, 99, 235, 0.13), 0 8px 24px -12px rgba(37, 99, 235, 0.16);
   --chrome-shadow: 0 1px 0 rgba(255, 255, 255, 0.72), 0 12px 30px -28px rgba(15, 23, 42, 0.5);
 }
 
@@ -127,18 +105,13 @@
   --text-secondary: #94A3B8;
   --text-muted: #8593A9;
   --accent: #3B82F6;
-  --semantic-success: #34D399;
-  --semantic-success-bg: rgb(16 185 129 / 0.14);
   --semantic-warning: #FBBF24;
   --semantic-warning-bg: rgb(245 158 11 / 0.14);
-  --semantic-danger: #FB7185;
-  --semantic-danger-bg: rgb(244 63 94 / 0.14);
   --control-bg: #0F131C;
   --control-disabled-bg: #141926;
 
   --bg: var(--canvas);
   --bg-elevated: var(--surface-elevated);
-  --shell: #0B0E15;
   --card: var(--surface-1);
   --card-subtle: #141926;
   --sidebar: #090C13;
@@ -146,37 +119,20 @@
   --nav-mobile: rgb(11 14 21 / 0.94);
   --surface-muted: var(--surface-2);
   --surface-hover: #1C2434;
-  --surface-accent: rgba(59, 130, 246, 0.12);
   --border-hover: var(--border-strong);
   --border-focus: #818CF8;
   --hero-bg: #0A0E18;
-  --hero-overlay: #07090E;
-
-  /* Warning & Alert Semantics (Dark: High-Contrast Luminous Amber) */
-  --warning-bg: rgba(245, 158, 11, 0.14);
-  --warning-bg-subtle: rgba(245, 158, 11, 0.08);
-  --warning-border: rgba(245, 158, 11, 0.32);
-  --warning-text: #FDE68A;
-  --warning-text-emphasis: #FEF3C7;
-  --warning-icon: #FBBF24;
 
   /* High-Contrast Crisp Typography (Dark) */
   --text: var(--text-primary);
   --text-soft: var(--text-secondary);
   --text-faint: var(--text-muted);
 
-  /* Vibrant Functional Accents (Dark: Electric & Saturated) */
+  /* Functional Accents (Dark) */
   --blue: #3B82F6;
   --blue-hover: #60A5FA;
   --blue-soft: rgba(59, 130, 246, 0.18);
   --indigo: var(--accent);
-  --indigo-soft: rgba(59, 130, 246, 0.2);
-  --violet: #8B5CF6;
-  --violet-soft: rgba(139, 92, 246, 0.2);
-  --emerald: #10B981;
-  --rose: #F43F5E;
-  --amber: #F59E0B;
-  --cyan: #06B6D4;
 
   /* Estado / Daily Context Dimensions (Lavender #A69AFF, Amber #F2B454, Turquoise #53CCAD) */
   --state-sleep: #C2BAFF;
@@ -197,11 +153,10 @@
   --state-mood-border: rgba(83, 204, 173, 0.35);
   --state-mood-border-active: #53CCAD;
 
-  /* Atmospheric & Elevation (Dark: Depth + Subtle Neon Sheen) */
+  /* Atmospheric & Elevation */
   --card-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 2px 6px rgba(0, 0, 0, 0.42), 0 12px 28px -14px rgba(0, 0, 0, 0.52);
   --card-shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.28);
   --card-shadow-hover: 0 8px 24px -4px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.08);
-  --card-glow: 0 0 0 1px rgba(99, 102, 241, 0.35), 0 8px 32px -4px rgba(99, 102, 241, 0.25);
   --chrome-shadow: 0 1px 0 rgba(255, 255, 255, 0.025), 0 16px 36px -30px rgba(0, 0, 0, 0.9);
 }
 
@@ -396,12 +351,6 @@ body {
   box-shadow: var(--card-shadow);
 }
 
-.surface-muted {
-  border: 1px solid var(--border);
-  border-radius: .875rem;
-  background: var(--surface-muted);
-}
-
 .eyebrow {
   color: var(--text-faint);
   font-size: .6875rem;
@@ -501,25 +450,6 @@ details > summary::-webkit-details-marker { display: none; }
   .study-overview .lifeos-stat-card { padding: 0.7rem; }
   .study-overview .lifeos-stat-card svg { display: none; }
   .study-overview .lifeos-stat-card > div:nth-child(2) { font-size: 1.05rem; line-height: 1.15; }
-}
-
-/* Custom Sleek Scrollbar */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 9999px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: var(--text-faint);
 }
 
 /* Hide scrollbar utility */
@@ -769,7 +699,6 @@ button:active {
 .today-attention-copy { display: contents; overflow-wrap: anywhere; }
 .today-attention-copy > strong { grid-column: 2; grid-row: 1; }
 .today-attention-copy > span { grid-column: 1 / -1; grid-row: 2; }
-.today-attention-action { grid-column: 3; grid-row: 1; justify-self: start; }
 .today-attention-actions { grid-column: 3 / -1; grid-row: 1; justify-self: end; }
 
 @media (min-width: 640px) {
@@ -794,7 +723,6 @@ button:active {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .today-attention-action { grid-column: 3; grid-row: 1; }
   .today-attention-actions { grid-column: 3 / -1; grid-row: 1; justify-self: end; }
 }
 
@@ -872,15 +800,6 @@ button:active {
 .today-command-bar:focus-within {
   border-color: var(--blue) !important;
   box-shadow: 0 0 0 2px var(--blue-soft), 0 10px 28px -18px rgb(79 70 229 / 0.45) !important;
-}
-
-.today-attention {
-  background: var(--card-subtle);
-  box-shadow: none;
-}
-
-.dark .today-attention {
-  background: color-mix(in srgb, var(--card) 74%, var(--canvas));
 }
 
 @keyframes lifeosTargetPulse {
@@ -1014,35 +933,6 @@ button:active {
   --gym-icon-accent: #a5b4fc;
 }
 
-.gym-workout-topbar {
-  border: 1px solid color-mix(in srgb, var(--border) 76%, var(--blue) 24%);
-  border-radius: 1.25rem;
-  padding: 0.9rem 1rem;
-  background:
-    radial-gradient(circle at 12% 0%, rgb(59 130 246 / 0.1), transparent 34%),
-    var(--card);
-  box-shadow: var(--card-shadow);
-}
-
-.gym-live-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  color: var(--blue);
-  font-size: 0.6875rem;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.gym-live-label > span {
-  width: 0.45rem;
-  height: 0.45rem;
-  border-radius: 999px;
-  background: var(--blue);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--blue) 15%, transparent);
-}
-
 .gym-icon {
   display: inline-flex;
   min-width: 0;
@@ -1084,24 +974,16 @@ button:active {
 
 .gym-rest-card {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 10rem minmax(9rem, 0.72fr);
+  grid-template-columns: minmax(0, 1fr) 88px;
   align-items: center;
   gap: 1rem;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--border) 72%, var(--blue) 28%);
-  border-radius: 1.5rem;
-  padding: 1rem;
-  background:
-    radial-gradient(circle at 54% 44%, rgb(59 130 246 / 0.13), transparent 26%),
-    linear-gradient(135deg, color-mix(in srgb, var(--card) 92%, #2563eb 8%), var(--card));
-  box-shadow: 0 18px 42px -32px rgb(37 99 235 / 0.7), var(--card-shadow);
-  color: var(--blue);
-}
-
-.dark .gym-rest-card {
-  background:
-    radial-gradient(circle at 53% 46%, rgb(79 70 229 / 0.22), transparent 30%),
-    linear-gradient(140deg, #121a29, #0c121d 62%, #101522);
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  padding: 1.25rem;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  color: var(--gym-visual-accent, #4f46e5);
 }
 
 .gym-rest-long { color: #d97706; }
@@ -1117,82 +999,35 @@ button:active {
   align-items: center;
   gap: 0.4rem;
   border-radius: 999px;
-  font-size: 0.65rem;
-  font-weight: 850;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
+  font-size: 12px;
+  font-weight: 600;
 }
 
-.gym-rest-kicker {
-  color: currentColor;
-}
-
-.gym-rest-badge {
-  border: 1px solid currentColor;
-  padding: 0.18rem 0.45rem;
-  opacity: 0.82;
-}
+.gym-rest-kicker { color: currentColor; }
+.gym-rest-badge { border: 1px solid currentColor; padding: 0.18rem 0.45rem; opacity: 0.82; }
+.gym-rest-copy h3 { font-size: 17px; font-weight: 700; margin-top: 8px; }
+.gym-rest-copy p { font-size: 13px; }
 
 .gym-rest-dial {
   position: relative;
-  width: 9.25rem;
-  height: 9.25rem;
+  width: 84px;
+  height: 84px;
   justify-self: center;
 }
 
 .gym-rest-dial svg,
-.gym-rest-mini-ring svg {
-  width: 100%;
-  height: 100%;
-  transform: rotate(-90deg);
-}
+.gym-rest-mini-ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
 
 .gym-rest-track,
-.gym-rest-progress {
-  fill: none;
-  stroke-linecap: round;
-}
+.gym-rest-progress { fill: none; stroke-linecap: round; stroke-width: 2.5; }
+.gym-rest-track { stroke: color-mix(in srgb, var(--border) 76%, transparent); }
+.gym-rest-progress { stroke: currentColor; transition: stroke-dashoffset 260ms linear, stroke 180ms ease; }
 
-.gym-rest-track {
-  stroke: color-mix(in srgb, var(--border) 76%, transparent);
-  stroke-width: 10;
-}
+.gym-rest-time { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
+.gym-rest-time strong { color: var(--text); font-size: 23px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.035em; }
+.gym-rest-time span { margin-top: -0.15rem; color: var(--text-faint); font-size: 10px; font-weight: 500; }
 
-.gym-rest-progress {
-  stroke: currentColor;
-  stroke-width: 11;
-  transition: stroke-dashoffset 260ms linear, stroke 180ms ease;
-}
-
-.gym-rest-time {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-content: center;
-  text-align: center;
-}
-
-.gym-rest-time strong {
-  color: var(--text);
-  font-size: 1.72rem;
-  font-weight: 900;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.06em;
-}
-
-.gym-rest-time span {
-  margin-top: -0.15rem;
-  color: var(--text-faint);
-  font-size: 0.58rem;
-  font-weight: 800;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-.gym-rest-controls {
-  display: grid;
-  gap: 0.55rem;
-}
+.gym-rest-controls { display: grid; gap: 0.55rem; grid-column: 1 / -1; }
 
 .gym-rest-action,
 .gym-rest-mini-action {
@@ -1204,7 +1039,6 @@ button:active {
   font-size: 0.75rem;
   font-weight: 800;
 }
-
 .gym-rest-action { padding-inline: 0.8rem; }
 .gym-rest-mini-action { min-width: 2.85rem; padding-inline: 0.55rem; }
 
@@ -1216,24 +1050,21 @@ button:active {
   justify-content: center;
   gap: 0.4rem;
   border-radius: 0.85rem;
-  background: linear-gradient(135deg, #2563eb, #4f46e5);
-  color: white;
+  background: var(--gym-accent-solid, #4f46e5);
+  color: #fff;
   font-size: 0.75rem;
-  font-weight: 850;
-  box-shadow: 0 10px 24px -16px currentColor;
+  font-weight: 700;
 }
-
 .gym-rest-mini-skip { padding-inline: 0.8rem; }
 
 .gym-rest-quiet-action {
-  min-height: 2.25rem;
+  min-height: 44px;
   border-radius: 0.7rem;
   padding-inline: 0.6rem;
   color: var(--text-soft);
   font-size: 0.7rem;
   font-weight: 700;
 }
-
 .gym-rest-quiet-action:hover { background: var(--surface-muted); color: var(--text); }
 
 .gym-rest-mini {
@@ -1243,29 +1074,17 @@ button:active {
   justify-content: space-between;
   gap: 0.6rem;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--border) 74%, var(--blue) 26%);
-  border-radius: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 14px;
   padding: 0.55rem 0.65rem;
   background: var(--card);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--card-shadow-subtle);
+  color: var(--gym-visual-accent, #4f46e5);
 }
 
-.gym-rest-mini-main {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 0.6rem;
-  text-align: left;
-}
-
-.gym-rest-mini-ring {
-  display: block;
-  width: 2.65rem;
-  height: 2.65rem;
-  flex: 0 0 auto;
-}
-
-.gym-rest-mini-ring .gym-rest-track { stroke-width: 5; }
+.gym-rest-mini-main { display: flex; min-width: 0; align-items: center; gap: 0.6rem; text-align: left; }
+.gym-rest-mini-ring { display: block; width: 2.65rem; height: 2.65rem; flex: 0 0 auto; }
+.gym-rest-mini-ring .gym-rest-track,
 .gym-rest-mini-ring .gym-rest-progress { stroke-width: 5; }
 
 .gym-summary-modal {
@@ -1465,13 +1284,6 @@ button:active {
   color: var(--gym-icon-accent, var(--accent));
 }
 
-.gym-page {
-  --blue: #4F46E5;
-  --blue-hover: #4338CA;
-  --blue-soft: rgb(79 70 229 / 0.14);
-  --accent: #4F46E5;
-}
-
 /* Keep the brand fill while giving small accent text enough contrast on dark cards. */
 .dark :is(.today-shell, .gym-page) :is(.text-\[var\(--blue\)\], .text-\[var\(--accent\)\]) {
   color: #A5A0FF;
@@ -1595,7 +1407,6 @@ textarea,
 [role="dialog"] .overflow-y-auto,
 [role="dialog"].overflow-y-auto,
 aside[aria-label="Navegación principal"] nav,
-.celestian-sheet-scroll,
 .overscroll-contain {
   overscroll-behavior-y: contain;
 }
