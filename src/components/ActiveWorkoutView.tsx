@@ -96,6 +96,21 @@ export interface ActiveWorkoutViewProps {
 const controlClass =
   'min-h-11 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3 text-xs font-semibold text-[var(--text)] outline-none transition-colors focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20';
 
+const CLEAN_FOCUS =
+  'outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70';
+
+const Middot: React.FC<{ onSolid?: boolean }> = ({ onSolid = false }) => (
+  <>
+    {' '}
+    <span
+      aria-hidden="true"
+      className={`inline-block px-0.5 font-normal ${onSolid ? 'opacity-75' : 'text-[var(--text-faint)]'}`}
+    >
+      ·
+    </span>{' '}
+  </>
+);
+
 function setProgress(session: GymSession) {
   return session.exercises.reduce(
     (acc, exercise) => {
@@ -489,7 +504,16 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
       <header className="gym-workout-topbar flex items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="gym-live-label" title={wakeLockStatus === 'active' ? 'La pantalla permanece activa mientras entrenás o descansás' : undefined}>
-            <span aria-hidden="true" /> Sesión activa{wakeLockStatus === 'active' ? ' · Pantalla activa' : ''}
+            <span aria-hidden="true" />
+            <span>
+              Sesión activa
+              {wakeLockStatus === 'active' && (
+                <>
+                  <Middot />
+                  Pantalla activa
+                </>
+              )}
+            </span>
           </p>
           <div className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
             <h1 className="break-words text-lg font-bold tracking-tight text-[var(--text)] sm:text-xl">{sessionTitle}</h1>
@@ -498,7 +522,9 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
             </span>
           </div>
           <p className="mt-1 text-xs text-[var(--text-faint)] tabular-nums">
-            Iniciado {session.startedAt || 'hoy'} · Volumen: {getPerformedGymVolume(session).toLocaleString('es-UY')} kg
+            Iniciado {session.startedAt || 'hoy'}
+            <Middot />
+            Volumen: {getPerformedGymVolume(session).toLocaleString('es-UY')} kg
           </p>
         </div>
 
@@ -818,7 +844,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                             type="button"
                             aria-label="Restar 2,5 kg"
                             onClick={() => onAdjustWeight(-2.5)}
-                            className="c-stepper-btn min-h-11"
+                            className={`c-stepper-btn min-h-11 ${CLEAN_FOCUS}`}
                           >
                             −2.5
                           </button>
@@ -826,7 +852,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                             type="button"
                             aria-label="Sumar 2,5 kg"
                             onClick={() => onAdjustWeight(2.5)}
-                            className="c-stepper-btn min-h-11"
+                            className={`c-stepper-btn min-h-11 ${CLEAN_FOCUS}`}
                           >
                             +2.5
                           </button>
@@ -853,7 +879,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                             type="button"
                             aria-label="Restar una repetición"
                             onClick={() => onAdjustReps(-1)}
-                            className="c-stepper-btn min-h-11"
+                            className={`c-stepper-btn min-h-11 ${CLEAN_FOCUS}`}
                           >
                             −1
                           </button>
@@ -861,7 +887,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                             type="button"
                             aria-label="Sumar una repetición"
                             onClick={() => onAdjustReps(1)}
-                            className="c-stepper-btn min-h-11"
+                            className={`c-stepper-btn min-h-11 ${CLEAN_FOCUS}`}
                           >
                             +1
                           </button>
@@ -876,11 +902,13 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                         data-live-plate-strip="true"
                         onClick={() => onOpenCalculator(safeExerciseIndex, safeSetIndex, Number(currentSet.weight) || 40, barWeight)}
                         aria-label={`Discos en barra: barra de ${barWeight} kg, ${formatPlateWeight(livePlateBreakdown.perSideKg)} kg por lado. Abrir calculadora de discos`}
-                        className="c-live-plate-strip min-h-11 w-full flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--card-subtle)] px-3 py-2 text-left transition-colors hover:border-[#4F46E5]/55 hover:bg-[var(--surface-muted)] cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                        className={`c-live-plate-strip min-h-11 w-full flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--card-subtle)] px-3 py-2 text-left transition-colors hover:border-[#4F46E5]/55 hover:bg-[var(--surface-muted)] cursor-pointer ${CLEAN_FOCUS}`}
                       >
                         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                           <span className="text-xs font-semibold tabular-nums text-[var(--text)] whitespace-nowrap">
-                            Barra {barWeight} kg · {formatPlateWeight(livePlateBreakdown.perSideKg)} kg/lado
+                            Barra {barWeight} kg
+                            <Middot />
+                            {formatPlateWeight(livePlateBreakdown.perSideKg)} kg/lado
                           </span>
                           {livePlateBreakdown.plates.length > 0 ? (
                             <span className="inline-flex flex-wrap items-center gap-1" data-live-plate-chips="true">
@@ -918,7 +946,8 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                               Ant: <strong className="font-semibold text-[var(--text)]">{previousSet.weight} kg × {previousSet.reps}</strong>
                               {previousSessionBest && (
                                 <>
-                                  {' · '}Mejor: <strong className="font-semibold text-[var(--text)]">{previousSessionBest}</strong>
+                                  <Middot />
+                                  Mejor: <strong className="font-semibold text-[var(--text)]">{previousSessionBest}</strong>
                                 </>
                               )}
                             </span>
@@ -927,7 +956,8 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                               Sin referencia para esta serie
                               {previousSessionBest && (
                                 <>
-                                  {' · '}Mejor: <strong className="font-semibold text-[var(--text)]">{previousSessionBest}</strong>
+                                  <Middot />
+                                  Mejor: <strong className="font-semibold text-[var(--text)]">{previousSessionBest}</strong>
                                 </>
                               )}
                             </span>
@@ -942,7 +972,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onUpdateCurrentSet({ weight: previousSet.weight, reps: previousSet.reps })}
-                            className="c-copy-link min-h-11 shrink-0"
+                            className={`c-copy-link min-h-11 shrink-0 ${CLEAN_FOCUS}`}
                             title="Copiar valores de la sesión anterior"
                           >
                             Copiar
@@ -955,13 +985,23 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                     <button
                       type="button"
                       onClick={onToggleCurrentSet}
-                      className={`c-primary-cta w-full min-h-[50px] min-w-[44px] h-auto py-3 px-4 leading-snug ${currentSet.completed ? 'is-completed' : ''}`}
+                      className={`c-primary-cta w-full min-h-[50px] min-w-[44px] h-auto py-3 px-4 leading-snug ${CLEAN_FOCUS} ${currentSet.completed ? 'is-completed' : ''}`}
                     >
                       <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
                       <span>
-                        {currentSet.completed
-                          ? `Serie ${safeSetIndex + 1} completada · Tocar para desmarcar`
-                          : `Completar serie ${safeSetIndex + 1} · ${currentSet.weight} kg × ${currentSet.reps}`}
+                        {currentSet.completed ? (
+                          <>
+                            Serie {safeSetIndex + 1} completada
+                            <Middot />
+                            Tocar para desmarcar
+                          </>
+                        ) : (
+                          <>
+                            Completar serie {safeSetIndex + 1}
+                            <Middot onSolid />
+                            {currentSet.weight} kg × {currentSet.reps}
+                          </>
+                        )}
                       </span>
                     </button>
                   </>
@@ -1144,7 +1184,9 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                     <AppIcon name="clock" className="h-5 w-5" />
                   </span>
                   <p className="text-xs font-semibold tabular-nums text-[var(--text)]">
-                    Descanso · {formatRestDuration(effectiveConfiguredRestSeconds)}
+                    Descanso
+                    <Middot />
+                    {formatRestDuration(effectiveConfiguredRestSeconds)}
                   </p>
                 </div>
                 {onOpenSettings && (
@@ -1152,7 +1194,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                     type="button"
                     onClick={onOpenSettings}
                     aria-label="Ajustes de descanso"
-                    className="min-h-11 shrink-0 rounded-xl border border-[var(--border)] px-3 text-xs font-semibold text-[var(--text-soft)] hover:border-[var(--gym-visual-accent)] hover:text-[var(--gym-visual-accent)]"
+                    className={`min-h-11 shrink-0 rounded-xl border border-[var(--border)] px-3 text-xs font-semibold text-[var(--text-soft)] hover:border-[var(--gym-visual-accent)] hover:text-[var(--gym-visual-accent)] ${CLEAN_FOCUS}`}
                   >
                     Ajustes
                   </button>
@@ -1166,7 +1208,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                   <button
                     type="button"
                     onClick={() => selectExercise(nextPendingExerciseIndex)}
-                    className="min-h-11 rounded-xl px-3 text-xs font-semibold text-[#4F46E5] dark:text-indigo-400 hover:bg-[#4F46E5]/10"
+                    className={`min-h-11 rounded-xl px-3 text-xs font-semibold text-[#4F46E5] dark:text-indigo-400 hover:bg-[#4F46E5]/10 ${CLEAN_FOCUS}`}
                   >
                     Siguiente pendiente
                   </button>
@@ -1189,7 +1231,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                   type="button"
                   aria-expanded={isExerciseListOpen}
                   onClick={() => setIsExerciseListOpen((prev) => !prev)}
-                  className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-1 text-left text-sm font-semibold text-[var(--text)] outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                  className={`flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-1 text-left text-sm font-semibold text-[var(--text)] ${CLEAN_FOCUS}`}
                 >
                   <span>Lista de ejercicios ({completedExercisesCount}/{session.exercises.length} completados)</span>
                   <AppIcon
@@ -1199,7 +1241,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                 </button>
                 {isExerciseListOpen && (
                   <div className="mt-1 space-y-1">
-                    <div className="max-h-72 space-y-1 overflow-y-auto pr-0.5">
+                    <div className="space-y-1" data-session-exercise-items="true">
                       {session.exercises.map((item, index) => {
                         const done = item.sets?.filter((set) => set.completed).length || 0;
                         const total = item.sets?.length || 0;
@@ -1207,35 +1249,22 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                         const isCurrent = index === safeExerciseIndex;
                         const itemReorderProps = sessionListReorder.getItemProps(index);
                         const isDraggingRow = itemReorderProps['data-dragging'] === 'true';
-                        const dropPosition = itemReorderProps['data-drop-position'];
                         return (
                           <div
                             key={item.id || `${item.name}-outline-${index}`}
                             {...itemReorderProps}
-                            className={`relative flex items-center gap-1 rounded-xl border transition-all ${
+                            className={`relative flex items-center gap-1 rounded-xl border ${
                               isDraggingRow
-                                ? 'border-[#4F46E5] bg-[var(--card)] ring-2 ring-[#4F46E5]/30 shadow-lg scale-[1.01]'
+                                ? 'border-[#4F46E5]/70 bg-[var(--card)] ring-1 ring-[#4F46E5]/30 shadow-xl z-30'
                                 : isCurrent
-                                  ? 'border-[#4F46E5]/30 bg-[#4F46E5]/10 dark:bg-[#4F46E5]/16'
-                                  : 'border-transparent hover:bg-[var(--surface-muted)]'
+                                  ? 'border-[#4F46E5]/30 bg-[#4F46E5]/10 dark:bg-[#4F46E5]/16 transition-colors'
+                                  : 'border-transparent bg-transparent hover:bg-[var(--surface-muted)] transition-colors'
                             }`}
                           >
-                            {dropPosition === 'before' && (
-                              <span
-                                aria-hidden="true"
-                                className="pointer-events-none absolute -top-0.5 inset-x-2 h-0.5 rounded-full bg-[#4F46E5]"
-                              />
-                            )}
-                            {dropPosition === 'after' && (
-                              <span
-                                aria-hidden="true"
-                                className="pointer-events-none absolute -bottom-0.5 inset-x-2 h-0.5 rounded-full bg-[#4F46E5]"
-                              />
-                            )}
                             {onReorderExercise && session.exercises.length > 1 && (
                               <button
                                 {...sessionListReorder.getHandleProps(index, item.name)}
-                                className="flex min-h-11 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--text-faint)] hover:text-[var(--text)] cursor-grab active:cursor-grabbing outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                                className={`flex min-h-11 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-faint)] hover:text-[var(--text)] cursor-grab active:cursor-grabbing ${CLEAN_FOCUS}`}
                               >
                                 <GripVertical className="h-4 w-4" aria-hidden="true" />
                               </button>
@@ -1246,7 +1275,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                               aria-current={isCurrent ? 'step' : undefined}
                               aria-label={`${index + 1}. ${item.name}, ${done} de ${total} series, ${isDoneExercise ? 'completado' : 'pendiente'}`}
                               data-exercise-status={isDoneExercise ? 'completed' : 'pending'}
-                              className={`group flex min-h-[44px] min-w-[44px] flex-1 items-center justify-between gap-2 rounded-xl pr-2.5 ${onReorderExercise && session.exercises.length > 1 ? 'pl-1' : 'pl-2.5'} text-left text-sm transition-colors cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${
+                              className={`group flex min-h-[44px] min-w-[44px] flex-1 items-center justify-between gap-2 rounded-xl pr-2.5 ${onReorderExercise && session.exercises.length > 1 ? 'pl-0.5' : 'pl-2.5'} text-left text-sm transition-colors cursor-pointer ${CLEAN_FOCUS} ${
                                 isCurrent
                                   ? 'font-semibold text-[#4F46E5] dark:text-indigo-300'
                                   : isDoneExercise
@@ -1261,16 +1290,12 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                                 </span>
                               </span>
                               <span className="flex shrink-0 items-center gap-1.5">
-                                <span
-                                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                                    isDoneExercise
-                                      ? 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
-                                      : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                                  }`}
-                                >
-                                  {isDoneExercise ? 'Listo' : 'Pendiente'}
-                                </span>
-                                <span className="tabular-nums text-xs">{done}/{total}</span>
+                                {isDoneExercise && (
+                                  <span className="rounded-md bg-indigo-500/12 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 dark:text-indigo-300">
+                                    Listo
+                                  </span>
+                                )}
+                                <span className="tabular-nums text-xs text-[var(--text-soft)]">{done}/{total}</span>
                               </span>
                             </button>
                           </div>
@@ -1284,7 +1309,7 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                           type="button"
                           onClick={onSaveOrderToTemplate}
                           data-save-order-to-routine="true"
-                          className="min-h-11 w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#4F46E5]/30 bg-[#4F46E5]/10 px-3 text-xs font-bold text-[#4F46E5] dark:text-indigo-300 hover:bg-[#4F46E5]/18 transition-colors cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                          className={`min-h-11 w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#4F46E5]/30 bg-[#4F46E5]/10 px-3 text-xs font-bold text-[#4F46E5] dark:text-indigo-300 hover:bg-[#4F46E5]/18 transition-colors cursor-pointer ${CLEAN_FOCUS}`}
                         >
                           <AppIcon name="check" className="h-3.5 w-3.5" />
                           <span>Guardar orden en rutina</span>

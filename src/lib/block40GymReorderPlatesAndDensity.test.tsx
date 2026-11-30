@@ -23,7 +23,11 @@ import {
   reorderGymTemplateExercise,
   syncSessionOrderToTemplate,
 } from './gymFlows';
-import { computeReorderDropIndex } from '../hooks/usePointerVerticalReorder';
+import {
+  applySiblingShiftTransforms,
+  computeReorderDropIndex,
+  computeSiblingShiftPx,
+} from '../hooks/usePointerVerticalReorder';
 import { ActiveWorkoutView, type ActiveWorkoutViewProps } from '../components/ActiveWorkoutView';
 import { GimnasioView } from '../components/GimnasioView';
 import { GymPlateCalculator } from '../components/GymPlateCalculator';
@@ -347,7 +351,7 @@ test('Bloque 40.4: Sesión activa — reordenar sin perder series, no pisar plan
   assert.match(htmlInsertOptions, /Al final/);
 });
 
-test('Bloque 40.5: Poda de copy, tira viva de discos debajo de Peso (kg) y rediseño de Calculadora de discos', () => {
+test('Bloque 40.5: Poda de copy, tira viva de discos debajo de Peso (kg) y rediseño sobrio de Calculadora de discos', () => {
   // Active session with barbell exercise (70 kg, bar 20 kg, availablePlates without 25/20 -> 15 + 10)
   const barbellHtml = renderActiveWorkout();
   assert.match(barbellHtml, /Volumen: 0 kg/);
@@ -355,16 +359,19 @@ test('Bloque 40.5: Poda de copy, tira viva de discos debajo de Peso (kg) y redis
   assert.match(barbellHtml, /Peso \(kg\)/);
   assert.match(barbellHtml, />Reps</);
   assert.doesNotMatch(barbellHtml, /Por registrar/);
-  assert.match(barbellHtml, /Descanso · 2:00/);
+  assert.match(barbellHtml, /Descanso[\s\S]*·[\s\S]*2:00/);
   assert.doesNotMatch(barbellHtml, /Descanso listo · sin temporizador activo/);
   assert.match(barbellHtml, /Ant:.*50 kg × 10/);
   assert.match(barbellHtml, /Mejor:.*80 kg × 6/);
   assert.match(barbellHtml, /\+20 kg/);
   assert.match(barbellHtml, />Copiar</);
 
+  // No redundant yellow 'Pendiente' badge in Lista de ejercicios (counters already communicate pending state)
+  assert.doesNotMatch(barbellHtml, />Pendiente</);
+
   // Live plate strip present and reflects custom plate inventory (15 + 10)
   assert.match(barbellHtml, /data-live-plate-strip="true"/);
-  assert.match(barbellHtml, /Barra 20 kg · 25 kg\/lado/);
+  assert.match(barbellHtml, /Barra 20 kg[\s\S]*·[\s\S]*25 kg\/lado/);
   assert.match(barbellHtml, /data-live-plate-chips="true"[^>]*>.*>15<.*>10</);
   // Duplicate top-right Discos tool button removed (only Historial remains in c-header-tools)
   assert.doesNotMatch(barbellHtml, /title="Calculadora gráfica de discos de barra"/);
@@ -377,7 +384,7 @@ test('Bloque 40.5: Poda de copy, tira viva de discos debajo de Peso (kg) y redis
   const dumbbellHtml = renderActiveWorkout({ session, exerciseIndex: 2, setIndex: 0 });
   assert.doesNotMatch(dumbbellHtml, /data-live-plate-strip="true"/);
 
-  // Redesigned GymPlateCalculator modal
+  // Redesigned GymPlateCalculator modal: Discos de tu gym collapsed by default + single solid CTA
   const calcHtml = renderToStaticMarkup(
     React.createElement(GymPlateCalculator, {
       isOpen: true,
@@ -397,11 +404,91 @@ test('Bloque 40.5: Poda de copy, tira viva de discos debajo de Peso (kg) y redis
   assert.match(calcHtml, /Técnica/);
   assert.match(calcHtml, />EZ</);
   assert.match(calcHtml, /Libre/);
+  assert.match(calcHtml, /data-gym-plate-inventory-toggle="true"/);
+  assert.match(calcHtml, /aria-expanded="false"/);
+  assert.doesNotMatch(calcHtml, /data-gym-plate-inventory="true"/);
   assert.match(calcHtml, /Discos de tu gym/);
+  assert.match(calcHtml, /5\/7 activos/);
   assert.match(calcHtml, /25 kg \/ lado/);
   assert.match(calcHtml, /50 kg en discos/);
   assert.match(calcHtml, /data-barbell-diagram="true" class="[^"]*overflow-hidden/);
   assert.doesNotMatch(calcHtml, /data-barbell-diagram="true" class="[^"]*overflow-x-auto/);
   assert.match(calcHtml, /15 kg/);
   assert.match(calcHtml, /10 kg/);
+  // Only the primary 'Aplicar' CTA uses solid Celestian fill bg-[#4F46E5] (excluding tinted /12, /20 surfaces)
+  assert.equal((calcHtml.match(/(?:^|[\s"])bg-\[#4F46E5\](?=["\s])/g) || []).length, 1);
+});
+
+test('Bloque 40.6: Fix modo Manual (barra 20 kg + 0 discos => Total 20 kg), física 60/120fps con desplazamiento de hermanos y botón PWA índigo', () => {
+  // Opening Manual mode from a 10 kg set with 20 kg bar and 0 plates MUST show Total 20 kg & Aplicar 20 kg
+  const manual20 = renderToStaticMarkup(
+    React.createElement(GymPlateCalculator, {
+      isOpen: true,
+      initialWeight: 10,
+      initialBarWeight: 20,
+      initialTab: 'manual',
+      onClose: noop,
+    })
+  );
+  assert.match(manual20, /0 kg \/ lado/);
+  assert.match(manual20, /Total 20 kg/);
+  assert.match(manual20, /Aplicar 20 kg/);
+  assert.doesNotMatch(manual20, /Total 10 kg/);
+  assert.doesNotMatch(manual20, /Aplicar 10 kg/);
+
+  // Changing bar weight to 15 kg or 0 kg updates Manual total directly
+  const manual15 = renderToStaticMarkup(
+    React.createElement(GymPlateCalculator, {
+      isOpen: true,
+      initialWeight: 10,
+      initialBarWeight: 15,
+      initialTab: 'manual',
+      onClose: noop,
+    })
+  );
+  assert.match(manual15, /Total 15 kg/);
+  assert.match(manual15, /Aplicar 15 kg/);
+
+  const manual0 = renderToStaticMarkup(
+    React.createElement(GymPlateCalculator, {
+      isOpen: true,
+      initialWeight: 10,
+      initialBarWeight: 0,
+      initialTab: 'manual',
+      onClose: noop,
+    })
+  );
+  assert.match(manual0, /Total 0 kg/);
+  assert.match(manual0, /Aplicar 0 kg/);
+
+  // Sibling shift physics (Spotify-style gap opening via transform)
+  assert.equal(computeSiblingShiftPx(0, 0, 2, 56), 0);
+  assert.equal(computeSiblingShiftPx(1, 0, 2, 56), -56);
+  assert.equal(computeSiblingShiftPx(2, 0, 2, 56), -56);
+  assert.equal(computeSiblingShiftPx(3, 0, 2, 56), 0);
+  assert.equal(computeSiblingShiftPx(1, 3, 1, 56), 56);
+  assert.equal(computeSiblingShiftPx(2, 3, 1, 56), 56);
+  assert.equal(computeSiblingShiftPx(0, 3, 1, 56), 0);
+
+  const mockEls = Array.from({ length: 4 }, () => ({
+    style: { transform: '', transition: '', willChange: '' },
+  })) as unknown as HTMLElement[];
+  applySiblingShiftTransforms(mockEls, 0, 2, 56);
+  assert.equal(mockEls[0].style.transform, '');
+  assert.equal(mockEls[1].style.transform, 'translate3d(0, -56px, 0)');
+  assert.equal(mockEls[2].style.transform, 'translate3d(0, -56px, 0)');
+  assert.equal(mockEls[3].style.transform, 'translate3d(0, 0, 0)');
+  assert.match(mockEls[1].style.transition, /transform 180ms cubic-bezier\(0\.2, 0, 0, 1\)/);
+
+  // Hook uses requestAnimationFrame directly on DOM refs instead of per-pixel React setState
+  const hookSrc = fs.readFileSync(path.join(ROOT, 'src/hooks/usePointerVerticalReorder.ts'), 'utf8');
+  assert.match(hookSrc, /requestAnimationFrame/);
+  assert.match(hookSrc, /applySiblingShiftTransforms/);
+  assert.doesNotMatch(hookSrc, /setDragOffsetY/);
+
+  // PWA update button uses official Celestian indigo #4F46E5 (no residual var(--blue))
+  const pwaSrc = fs.readFileSync(path.join(ROOT, 'src/components/PwaUpdatePrompt.tsx'), 'utf8');
+  assert.match(pwaSrc, /bg-\[#4F46E5\]/);
+  assert.match(pwaSrc, /hover:bg-\[#4338CA\]/);
+  assert.doesNotMatch(pwaSrc, /var\(--blue\)/);
 });

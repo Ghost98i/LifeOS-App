@@ -43,6 +43,8 @@ interface FinanceAnalyticsViewProps {
   onSetBudget?: (categoryId: string, amountStr: string, month?: string, currency?: string) => void;
   onSetGlobalBudget?: (month: string, limit: number | null, currency?: string) => void;
   onOpenCategoryManager?: () => void;
+  selectedMonth?: string;
+  onSelectedMonthChange?: (month: string) => void;
 }
 
 const PALETTE = [
@@ -86,10 +88,18 @@ export const FinanceAnalyticsView: React.FC<FinanceAnalyticsViewProps> = ({
   onSetBudget,
   onSetGlobalBudget,
   onOpenCategoryManager,
+  selectedMonth: controlledMonth,
+  onSelectedMonthChange,
 }) => {
   // Budget & Month Navigation State
   const currentMonthIso = todayISO().slice(0, 7);
-  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthIso);
+  const [internalSelectedMonth, setInternalSelectedMonth] = useState<string>(controlledMonth || currentMonthIso);
+  const selectedMonth = controlledMonth || internalSelectedMonth;
+  const setSelectedMonth = (next: string | ((prev: string) => string)) => {
+    const resolved = typeof next === 'function' ? next(selectedMonth) : next;
+    setInternalSelectedMonth(resolved);
+    onSelectedMonthChange?.(resolved);
+  };
   const [selectedCurrency, setSelectedCurrency] = useState<string>('UYU');
 
   // Dual Reading Mode State: 'cash_flow' (salidas reales) vs 'acquisitions' (consumo adquirido devengado)

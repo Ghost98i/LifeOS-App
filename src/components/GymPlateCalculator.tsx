@@ -18,6 +18,7 @@ export { calculatePlatesForWeight };
 export interface GymPlateCalculatorProps {
   initialWeight?: number;
   initialBarWeight?: number;
+  initialTab?: 'calc' | 'manual';
   availablePlates?: readonly number[];
   onChangeAvailablePlates?: (plates: number[]) => void;
   isOpen: boolean;
@@ -27,6 +28,15 @@ export interface GymPlateCalculatorProps {
 
 const CLEAN_FOCUS =
   'outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70';
+
+const Middot: React.FC = () => (
+  <>
+    {' '}
+    <span aria-hidden="true" className="inline-block px-0.5 text-[var(--text-faint)] font-normal">
+      ·
+    </span>{' '}
+  </>
+);
 
 const BarbellSleeveDiagram: React.FC<{ platesKg: number[]; barWeight: number }> = ({
   platesKg,
@@ -77,6 +87,7 @@ const BarbellSleeveDiagram: React.FC<{ platesKg: number[]; barWeight: number }> 
 export const GymPlateCalculator: React.FC<GymPlateCalculatorProps> = ({
   initialWeight = 60,
   initialBarWeight = 20,
+  initialTab = 'calc',
   availablePlates,
   onChangeAvailablePlates,
   isOpen,
@@ -88,8 +99,9 @@ export const GymPlateCalculator: React.FC<GymPlateCalculatorProps> = ({
 
   const [barWeight, setBarWeight] = useState(initialBarWeight);
   const [totalWeight, setTotalWeight] = useState(initialWeight);
-  const [activeTab, setActiveTab] = useState<'calc' | 'manual'>('calc');
+  const [activeTab, setActiveTab] = useState<'calc' | 'manual'>(initialTab);
   const [manualPlatesPerSide, setManualPlatesPerSide] = useState<number[]>([]);
+  const [isInventoryOpen, setIsInventoryOpen] = useState(false);
   const [localPlates, setLocalPlates] = useState<number[]>(() =>
     normalizeAvailablePlates(availablePlates ?? DEFAULT_AVAILABLE_PLATES)
   );
@@ -98,7 +110,10 @@ export const GymPlateCalculator: React.FC<GymPlateCalculatorProps> = ({
     if (!isOpen) return;
     setBarWeight(initialBarWeight);
     setTotalWeight(initialWeight);
-  }, [isOpen, initialWeight, initialBarWeight]);
+    setActiveTab(initialTab);
+    setManualPlatesPerSide([]);
+    setIsInventoryOpen(false);
+  }, [isOpen, initialWeight, initialBarWeight, initialTab]);
 
   useEffect(() => {
     if (availablePlates) {
@@ -121,7 +136,19 @@ export const GymPlateCalculator: React.FC<GymPlateCalculatorProps> = ({
     [effectivePlates]
   );
 
+  const disabledLabels = useMemo(
+    () =>
+      PLATE_SPECS
+        .filter((spec) => !effectivePlates.some((kg) => Math.abs(kg - spec.kg) < 0.001))
+        .map((spec) => spec.label),
+    [effectivePlates]
+  );
+
   if (!isOpen) return null;
+
+  const manualSideSum = Math.round(manualPlatesPerSide.reduce((a, b) => a + b, 0) * 100) / 100;
+  const manualTotalWeight = Math.round((barWeight + manualSideSum * 2) * 100) / 100;
+  const activeTotalWeight = activeTab === 'manual' ? manualTotalWeight : totalWeight;
 
   const handleToggleGymPlate = (plateKg: number) => {
     const next = toggleAvailablePlate(effectivePlates, plateKg);
@@ -137,41 +164,30 @@ export const GymPlateCalculator: React.FC<GymPlateCalculatorProps> = ({
   const handleSelectBar = (nextBarWeight: number) => {
     triggerHaptic('light');
     setBarWeight(nextBarWeight);
-    if (activeTab === 'manual') {
-      const sideSum = manualPlatesPerSide.reduce((acc, item) => acc + item, 0);
-      setTotalWeight(Math.round((nextBarWeight + sideSum * 2) * 100) / 100);
-    }
   };
 
   const handleAddPlateManual = (plateKg: number) => {
     triggerHaptic('light');
     const updated = [...manualPlatesPerSide, plateKg].sort((a, b) => b - a);
     setManualPlatesPerSide(updated);
-    const sideSum = updated.reduce((a, b) => a + b, 0);
-    setTotalWeight(Math.round((barWeight + sideSum * 2) * 100) / 100);
   };
 
   const handleRemovePlateManual = (index: number) => {
     triggerHaptic('light');
     const updated = manualPlatesPerSide.filter((_, idx) => idx !== index);
     setManualPlatesPerSide(updated);
-    const sideSum = updated.reduce((a, b) => a + b, 0);
-    setTotalWeight(Math.round((barWeight + sideSum * 2) * 100) / 100);
   };
 
   const handleClearManual = () => {
     triggerHaptic('light');
     setManualPlatesPerSide([]);
-    setTotalWeight(barWeight);
   };
 
   const handleApply = () => {
     triggerHaptic('success');
-    onApplyWeight?.(totalWeight, barWeight);
+    onApplyWeight?.(activeTotalWeight, barWeight);
     onClose();
   };
-
-  const manualSideSum = Math.round(manualPlatesPerSide.reduce((a, b) => a + b, 0) * 100) / 100;
 
   return (
     <div
@@ -215,7 +231,7 @@ export const GymPlateCalculator: React.FC<GymPlateCalculatorProps> = ({
 
         {/* Content */}
         <div className="min-h-0 flex-1 px-4 py-3 space-y-3 overflow-y-auto overscroll-contain">
-          {/* Tabs */}
+          {/* Tabs — sober tinted active state so only primary CTA wears solid fill */}
           <div
             role="tablist"
             aria-label="Modo de cálculo"
@@ -226,10 +242,10 @@ export const GymPlateCalculator: React.FC<GymPlateCalculatorProps> = ({
               role="tab"
               aria-selected={activeTab === 'calc'}
               onClick={() => setActiveTab('calc')}
-              className={`${CLEAN_FOCUS} min-h-10 px-2 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+              className={`${CLEAN_FOCUS} min-h-10 px-2 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
                 activeTab === 'calc'
-                  ? 'bg-[#4F46E5] text-white shadow-2xs'
-                  : 'text-[var(--text-soft)] hover:text-[var(--text)]'
+                  ? 'bg-indigo-500/15 text-[#3730A3] dark:text-indigo-200 border-indigo-500/40 shadow-2xs'
+                  : 'border-transparent text-[var(--text-soft)] hover:text-[var(--text)]'
               }`}
             >
               Por peso
@@ -239,17 +255,17 @@ export const GymPlateCalculator: React.FC<GymPlateCalculatorProps> = ({
               role="tab"
               aria-selected={activeTab === 'manual'}
               onClick={() => setActiveTab('manual')}
-              className={`${CLEAN_FOCUS} min-h-10 px-2 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+              className={`${CLEAN_FOCUS} min-h-10 px-2 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
                 activeTab === 'manual'
-                  ? 'bg-[#4F46E5] text-white shadow-2xs'
-                  : 'text-[var(--text-soft)] hover:text-[var(--text)]'
+                  ? 'bg-indigo-500/15 text-[#3730A3] dark:text-indigo-200 border-indigo-500/40 shadow-2xs'
+                  : 'border-transparent text-[var(--text-soft)] hover:text-[var(--text)]'
               }`}
             >
               Manual
             </button>
           </div>
 
-          {/* 1-tap Bar Selector Chips */}
+          {/* 1-tap Bar Selector Chips — sober tinted active state */}
           <div>
             <span className="block text-[11px] font-semibold text-[var(--text-soft)] mb-1.5">
               Barra
@@ -265,14 +281,14 @@ export const GymPlateCalculator: React.FC<GymPlateCalculatorProps> = ({
                     onClick={() => handleSelectBar(preset.weight)}
                     className={`${CLEAN_FOCUS} min-h-11 rounded-xl border px-1.5 py-1.5 text-center transition-colors cursor-pointer flex flex-col items-center justify-center ${
                       isSelected
-                        ? 'border-[#4F46E5] bg-[#4F46E5] text-white shadow-2xs'
-                        : 'border-[var(--border)] bg-[var(--card-subtle)] text-[var(--text)] hover:border-[#4F46E5]/50'
+                        ? 'border-indigo-500/45 bg-indigo-500/15 text-[#3730A3] dark:text-indigo-200 shadow-2xs'
+                        : 'border-[var(--border)] bg-[var(--card-subtle)] text-[var(--text)] hover:border-indigo-500/40'
                     }`}
                   >
                     <span className="text-xs font-bold tabular-nums leading-tight">{preset.label}</span>
                     <span
                       className={`text-[10px] font-medium leading-tight mt-0.5 ${
-                        isSelected ? 'text-indigo-100' : 'text-[var(--text-soft)]'
+                        isSelected ? 'text-[#4F46E5] dark:text-indigo-300' : 'text-[var(--text-soft)]'
                       }`}
                     >
                       {preset.subtitle}
@@ -283,48 +299,69 @@ export const GymPlateCalculator: React.FC<GymPlateCalculatorProps> = ({
             </div>
           </div>
 
-          {/* Persistent Gym Plate Inventory */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] font-semibold text-[var(--text-soft)]">
-                Discos de tu gym
-              </span>
-              <span className="text-[11px] tabular-nums text-[var(--text-faint)]">
-                {effectivePlates.length}/{PLATE_SPECS.length} activos
-              </span>
-            </div>
-            <div
-              className="grid grid-cols-7 gap-1"
-              role="group"
-              aria-label="Discos disponibles en tu gimnasio"
-              data-gym-plate-inventory="true"
+          {/* Collapsible Gym Plate Inventory (collapsed by default to avoid clutter in Manual) */}
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--card-subtle)]/70">
+            <button
+              type="button"
+              aria-expanded={isInventoryOpen}
+              data-gym-plate-inventory-toggle="true"
+              onClick={() => setIsInventoryOpen((prev) => !prev)}
+              className={`${CLEAN_FOCUS} flex min-h-11 w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs cursor-pointer rounded-xl hover:bg-[var(--surface-muted)]/60 transition-colors`}
             >
-              {PLATE_SPECS.map((spec) => {
-                const isEnabled = effectivePlates.some((kg) => Math.abs(kg - spec.kg) < 0.001);
-                const isLastRemaining = isEnabled && effectivePlates.length <= 1;
-                return (
-                  <button
-                    key={spec.kg}
-                    type="button"
-                    aria-pressed={isEnabled}
-                    aria-label={`Disco de ${spec.label} kg${isEnabled ? ' activo' : ' desactivado'}`}
-                    title={isLastRemaining ? 'Debe quedar al menos un disco activo' : `Activar o desactivar disco de ${spec.label} kg`}
-                    onClick={() => handleToggleGymPlate(spec.kg)}
-                    className={`${CLEAN_FOCUS} min-h-11 rounded-lg border px-0.5 text-[11px] tabular-nums font-bold transition-colors cursor-pointer flex flex-col items-center justify-center gap-1 ${
-                      isEnabled
-                        ? 'border-[#4F46E5]/55 bg-[#4F46E5]/10 text-[var(--text)] dark:bg-[#4F46E5]/18'
-                        : 'border-[var(--border)] bg-[var(--surface-muted)]/60 text-[var(--text-faint)] opacity-55 hover:opacity-80'
-                    }`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`h-1.5 w-1.5 rounded-full ${isEnabled ? spec.dotClass : 'bg-slate-400/60'}`}
-                    />
-                    <span className={isEnabled ? '' : 'line-through'}>{spec.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+              <span className="min-w-0 truncate">
+                <span className="font-semibold text-[var(--text)]">Discos de tu gym</span>
+                <Middot />
+                <span className="font-semibold tabular-nums text-[var(--text-soft)]">
+                  {effectivePlates.length}/{PLATE_SPECS.length} activos
+                </span>
+                {disabledLabels.length > 0 && (
+                  <span className="ml-1.5 text-[11px] font-medium tabular-nums text-[var(--text-faint)]">
+                    (sin {disabledLabels.join(', ')})
+                  </span>
+                )}
+              </span>
+              <AppIcon
+                name="chevronDown"
+                className={`h-4 w-4 shrink-0 text-[var(--text-soft)] transition-transform ${isInventoryOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {isInventoryOpen && (
+              <div className="px-2.5 pb-2.5 pt-1 border-t border-[var(--border)]/70">
+                <div
+                  className="grid grid-cols-7 gap-1"
+                  role="group"
+                  aria-label="Discos disponibles en tu gimnasio"
+                  data-gym-plate-inventory="true"
+                >
+                  {PLATE_SPECS.map((spec) => {
+                    const isEnabled = effectivePlates.some((kg) => Math.abs(kg - spec.kg) < 0.001);
+                    const isLastRemaining = isEnabled && effectivePlates.length <= 1;
+                    return (
+                      <button
+                        key={spec.kg}
+                        type="button"
+                        aria-pressed={isEnabled}
+                        aria-label={`Disco de ${spec.label} kg${isEnabled ? ' activo' : ' desactivado'}`}
+                        title={isLastRemaining ? 'Debe quedar al menos un disco activo' : `Activar o desactivar disco de ${spec.label} kg`}
+                        onClick={() => handleToggleGymPlate(spec.kg)}
+                        className={`${CLEAN_FOCUS} min-h-11 rounded-lg border px-0.5 text-[11px] tabular-nums font-bold transition-colors cursor-pointer flex flex-col items-center justify-center gap-1 ${
+                          isEnabled
+                            ? 'border-indigo-500/45 bg-indigo-500/12 text-[var(--text)] dark:bg-indigo-500/18'
+                            : 'border-[var(--border)] bg-[var(--surface-muted)]/60 text-[var(--text-faint)] opacity-55 hover:opacity-80'
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`h-1.5 w-1.5 rounded-full ${isEnabled ? spec.dotClass : 'bg-slate-400/60'}`}
+                        />
+                        <span className={isEnabled ? '' : 'line-through'}>{spec.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Tab 1: By Target Weight */}
@@ -372,7 +409,7 @@ export const GymPlateCalculator: React.FC<GymPlateCalculatorProps> = ({
                     <span className="text-[#4F46E5] dark:text-[#818CF8]">
                       {formatPlateWeight(result.perSideKg)} kg / lado
                     </span>
-                    {' · '}
+                    <Middot />
                     <span className="text-[var(--text-soft)] font-semibold">
                       {formatPlateWeight(result.platesTotalKg)} kg en discos
                     </span>
@@ -413,7 +450,7 @@ export const GymPlateCalculator: React.FC<GymPlateCalculatorProps> = ({
             </div>
           )}
 
-          {/* Tab 2: Manual Plate Tapping */}
+          {/* Tab 2: Manual Plate Tapping — Total ALWAYS equals barWeight + 2 * sum(platesPerSide) */}
           {activeTab === 'manual' && (
             <div className="space-y-2.5">
               <div>
@@ -438,7 +475,7 @@ export const GymPlateCalculator: React.FC<GymPlateCalculatorProps> = ({
                       key={spec.kg}
                       type="button"
                       onClick={() => handleAddPlateManual(spec.kg)}
-                      className={`${CLEAN_FOCUS} min-h-11 px-2 py-1.5 rounded-xl text-xs tabular-nums font-bold border border-[var(--border)] bg-[var(--card-subtle)] hover:border-[#4F46E5]/55 hover:bg-[var(--surface-muted)] text-[var(--text)] transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-1.5`}
+                      className={`${CLEAN_FOCUS} min-h-11 px-2 py-1.5 rounded-xl text-xs tabular-nums font-bold border border-[var(--border)] bg-[var(--card-subtle)] hover:border-indigo-500/45 hover:bg-[var(--surface-muted)] text-[var(--text)] transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-1.5`}
                     >
                       <span aria-hidden="true" className={`h-2.5 w-2.5 shrink-0 rounded-full ${spec.dotClass}`} />
                       <span>+{spec.label}</span>
@@ -451,13 +488,13 @@ export const GymPlateCalculator: React.FC<GymPlateCalculatorProps> = ({
 
               <div className="p-3 rounded-xl bg-[var(--card-subtle)] border border-[var(--border)] space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold tabular-nums text-[var(--text)]">
+                  <span className="text-xs font-bold tabular-nums text-[var(--text)]" data-manual-total-summary="true">
                     <span className="text-[#4F46E5] dark:text-[#818CF8]">
                       {formatPlateWeight(manualSideSum)} kg / lado
                     </span>
-                    {' · '}
+                    <Middot />
                     <span className="text-[var(--text-soft)] font-semibold">
-                      Total {formatPlateWeight(totalWeight)} kg
+                      Total {formatPlateWeight(manualTotalWeight)} kg
                     </span>
                   </span>
                 </div>
@@ -491,7 +528,7 @@ export const GymPlateCalculator: React.FC<GymPlateCalculatorProps> = ({
           )}
         </div>
 
-        {/* Footer */}
+        {/* Footer — ONLY primary CTA uses solid Celestian indigo fill */}
         <div className="flex shrink-0 items-center justify-end gap-2 px-4 py-2.5 pb-[max(1rem,env(safe-area-inset-bottom))] sm:py-3 border-t border-[var(--border)] bg-[var(--card-subtle)]">
           <button
             type="button"
@@ -503,9 +540,10 @@ export const GymPlateCalculator: React.FC<GymPlateCalculatorProps> = ({
           <button
             type="button"
             onClick={handleApply}
+            data-plate-apply-cta="true"
             className={`${CLEAN_FOCUS} min-h-11 px-5 text-xs font-bold rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white shadow-xs cursor-pointer transition-all active:scale-[0.98]`}
           >
-            Aplicar {formatPlateWeight(totalWeight)} kg
+            Aplicar {formatPlateWeight(activeTotalWeight)} kg
           </button>
         </div>
       </div>

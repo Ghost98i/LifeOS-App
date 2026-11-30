@@ -105,9 +105,10 @@
   letter-spacing: 0;
   color: var(--gym-visual-accent);
 }
-.gym-page .gym-live-label > span {
+.gym-page .gym-live-label > span:first-child {
   width: 7px;
   height: 7px;
+  flex-shrink: 0;
   border-radius: 999px;
   background: var(--gym-visual-accent);
   box-shadow: 0 0 0 3px var(--gym-visual-soft);
@@ -125,7 +126,7 @@
 }
 
 /* Main Cockpit Container + Top Progress Rail */
-.gym-cockpit-wrap, .variant-c-wrap {
+.gym-cockpit-wrap {
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -281,23 +282,8 @@
 }
 .c-set-pill-top { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: var(--text-soft); }
 .c-set-pill:is(.is-active, .is-done) .c-set-pill-top { color: var(--gym-visual-accent); font-weight: 700; }
-.c-check { color: var(--gym-visual-accent); flex-shrink: 0; }
 .c-set-pill-weight { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .c-set-pill-ghost { font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-faint); white-space: nowrap; }
-.c-overload-pill {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--border);
-  min-width: 0;
-  overflow-wrap: anywhere;
-  color: var(--text-soft);
-}
-.c-overload-pill strong { color: var(--gym-visual-accent); font-variant-numeric: tabular-nums; }
-.c-overload-pill.is-applied { color: var(--semantic-success); font-weight: 600; }
-.c-overload-pill.is-applied strong { color: var(--semantic-success); }
 
 /* Stage Card & Tactile Instrument Wells */
 .gym-page .c-stage-card {
@@ -322,14 +308,6 @@
   .gym-page .c-logging-phase.is-rest-hidden-mobile { display: none; }
   .gym-page .c-rest-phase.is-overtime-hidden-mobile { display: none; }
 }
-.c-set-position {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 4px 12px; font-size: 13px; font-weight: 700; color: var(--text);
-}
-.c-set-position span {
-  display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
-  background: var(--surface-muted); color: var(--text-soft); font-size: 11px; font-weight: 600;
-}
 .c-load-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .c-load-col {
   min-width: 0;
@@ -344,7 +322,6 @@
 }
 .c-load-col + .c-load-col { border-left: 1px solid var(--border); padding-left: 12px; }
 .c-load-label-row { display: flex; align-items: baseline; gap: 5px; font-size: 12px; font-weight: 650; color: var(--text-soft); }
-.c-load-unit { font-size: 11px; font-weight: 500; color: var(--text-faint); }
 .c-load-input {
   min-height: 58px;
   width: 100%;
@@ -397,9 +374,7 @@
   font-size: 12px;
   line-height: 1.5;
 }
-.c-context-plate-desc { min-width: 0; overflow-wrap: anywhere; font-weight: 550; color: var(--text); }
 .c-prev-best-pill { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-width: 0; overflow-wrap: anywhere; }
-.c-previous-best { display: block; margin-top: 2px; color: var(--text-faint); }
 .c-copy-link {
   min-height: 44px; min-width: 44px; flex-shrink: 0; padding: 0 10px;
   border: 0; border-radius: 8px; background: var(--gym-visual-soft);
@@ -476,7 +451,6 @@
   box-shadow: var(--card-shadow-subtle);
 }
 .gym-workout-aside h3 { font-size: 13px; font-weight: 700; line-height: 1.45; }
-.gym-session-summary > div > div > p { margin-top: 2px; line-height: 1.5; font-variant-numeric: tabular-nums; }
 .gym-session-next-exercise {
   margin-top: 10px;
   padding: 8px 10px;
@@ -487,16 +461,24 @@
   overflow-wrap: anywhere;
 }
 .gym-workout-aside :is(button, summary) { font-weight: 600; }
-.gym-session-summary > details > summary { font-size: 13px; }
 .gym-workout-aside > details { margin-top: 0; }
 .gym-workout-aside > details > summary { font-size: 13px; }
 .gym-summary-confirmation { color: var(--gym-visual-accent); background: var(--gym-visual-soft); }
 .gym-summary-volume { color: var(--gym-visual-accent); }
 
-/* Focus & Touch Floor */
-.gym-page :is(button, input, select, summary):focus-visible,
+/* Focus & Touch Floor — strict :focus-visible so mouse/touch clicks never leave stuck rings */
+.gym-page :is(button, input, select, summary):focus:not(:focus-visible),
+[data-plate-calculator-modal] :is(button, input):focus:not(:focus-visible),
+[data-gym-rest-settings] :is(button, input):focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+.gym-page :is(button:not([class*="focus-visible:ring"]), input:not(.celestian-clean-field):not(.c-load-input), select:not(.celestian-clean-field), summary):focus-visible,
 [data-gym-rest-settings] button:focus-visible,
-[aria-labelledby="exercise-history-title"] :is(button, input):focus-visible { outline: 2px solid var(--gym-visual-accent, #4f46e5); outline-offset: 2px; }
+[aria-labelledby="exercise-history-title"] :is(button, input):focus-visible {
+  outline: 2px solid rgb(99 102 241 / 0.7);
+  outline-offset: 2px;
+}
 [data-gym-rest-settings] input[type="number"] {
   appearance: textfield;
   -moz-appearance: textfield;
@@ -519,27 +501,9 @@
 .gym-rest-switch[aria-checked="true"]::before { background: #4f46e5; }
 [data-historical-session-editor] :is(button, input, select) { min-height: 44px; min-width: 44px; }
 .gym-page [data-gym-body-composition] :is(button, input) { min-height: 44px; }
-.gym-page .gym-rest-quiet-action { min-height: 44px; }
 [data-gym-body-composition] .privacy-amount[role="button"] { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; }
 .gym-page #gym-body-health .privacy-amount[role="button"] { min-height: 44px; min-width: 44px; }
 [aria-labelledby="exercise-history-title"] :is(.text-\[9px\], .text-\[10px\]) { font-size: 11px; }
-
-/* Standalone Rest Timer Card */
-.gym-page .gym-rest-card.gym-rest-card {
-  grid-template-columns: minmax(0, 1fr) 88px; gap: 16px; padding: 20px;
-  border: 1px solid var(--border); border-radius: 16px; background: var(--card);
-  box-shadow: var(--card-shadow); color: var(--gym-visual-accent);
-}
-.gym-page .gym-rest-mini.gym-rest-mini { background: var(--card); border-color: var(--border); border-radius: 14px; box-shadow: var(--card-shadow-subtle); color: var(--gym-visual-accent); }
-.gym-page .gym-rest-copy h3 { font-size: 17px; font-weight: 700; margin-top: 8px; }
-.gym-page .gym-rest-copy p { font-size: 13px; }
-.gym-page .gym-rest-dial { width: 84px; height: 84px; }
-.gym-page .gym-rest-time strong { font-size: 23px; font-weight: 700; letter-spacing: -0.035em; }
-.gym-page .gym-rest-time span { font-size: 10px; font-weight: 500; letter-spacing: 0; text-transform: none; }
-.gym-page .gym-rest-track, .gym-page .gym-rest-progress { stroke-width: 2.5; }
-.gym-page .gym-rest-controls { grid-column: 1 / -1; }
-.gym-page .gym-rest-skip, .gym-page .gym-rest-mini-skip { background: var(--gym-accent-solid); box-shadow: none; font-weight: 700; }
-.gym-page .gym-rest-kicker, .gym-page .gym-rest-badge { font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; }
 
 /* Routines Grid — self-contained cards with zero border collisions */
 .gym-routine-list {

@@ -1689,8 +1689,19 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                               <div className="min-w-0 flex-1">
                                 <span className="block break-words text-sm font-bold text-[var(--text)] sm:text-base">{t.name}</span>
                                 <span className="mt-0.5 block text-xs leading-4 text-[var(--text-soft)]">
-                                  {isEmpty ? 'Sin ejercicios · Editá para empezar' : `${t.exercises.length} ejercicio${t.exercises.length === 1 ? '' : 's'}`}
-                                  {!isEmpty && (t.days?.length ? ` · ${t.days.map((day) => DAY_LABELS[day]).join(', ')}` : ' · Sin días asignados')}
+                                  {isEmpty ? (
+                                    <>
+                                      Sin ejercicios{' '}
+                                      <span aria-hidden="true" className="inline-block px-0.5 text-[var(--text-faint)]">·</span>{' '}
+                                      Editá para empezar
+                                    </>
+                                  ) : (
+                                    <>
+                                      {t.exercises.length} ejercicio{t.exercises.length === 1 ? '' : 's'}{' '}
+                                      <span aria-hidden="true" className="inline-block px-0.5 text-[var(--text-faint)]">·</span>{' '}
+                                      {t.days?.length ? t.days.map((day) => DAY_LABELS[day]).join(', ') : 'Sin días asignados'}
+                                    </>
+                                  )}
                                 </span>
                               </div>
                             </div>
@@ -1707,8 +1718,19 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                               <span className="min-w-0 flex-1">
                                 <span className="block break-words text-sm font-bold text-[var(--text)] sm:text-base">{t.name}</span>
                                 <span className="mt-0.5 block text-xs leading-4 text-[var(--text-soft)]">
-                                  {isEmpty ? 'Sin ejercicios · Editá para empezar' : `${t.exercises.length} ejercicio${t.exercises.length === 1 ? '' : 's'}`}
-                                  {!isEmpty && (t.days?.length ? ` · ${t.days.map((day) => DAY_LABELS[day]).join(', ')}` : ' · Sin días asignados')}
+                                  {isEmpty ? (
+                                    <>
+                                      Sin ejercicios{' '}
+                                      <span aria-hidden="true" className="inline-block px-0.5 text-[var(--text-faint)]">·</span>{' '}
+                                      Editá para empezar
+                                    </>
+                                  ) : (
+                                    <>
+                                      {t.exercises.length} ejercicio{t.exercises.length === 1 ? '' : 's'}{' '}
+                                      <span aria-hidden="true" className="inline-block px-0.5 text-[var(--text-faint)]">·</span>{' '}
+                                      {t.days?.length ? t.days.map((day) => DAY_LABELS[day]).join(', ') : 'Sin días asignados'}
+                                    </>
+                                  )}
                                 </span>
                               </span>
                               {isSelected && <span className="shrink-0 rounded-full bg-[#4F46E5]/12 px-2 py-0.5 text-[11px] font-bold text-[#4F46E5] dark:text-[#818CF8]">Elegida</span>}
@@ -1718,7 +1740,7 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                             {!isEmpty && <button
                               type="button"
                               onClick={() => handleStartWorkout(t.id)}
-                              className="inline-flex min-h-11 items-center rounded-xl bg-[#4F46E5]/12 px-3 text-xs font-bold text-[#4F46E5] dark:text-[#818CF8] transition-colors hover:bg-[#4F46E5] hover:text-white cursor-pointer"
+                              className="inline-flex min-h-11 items-center rounded-xl bg-[#4F46E5]/12 px-3 text-xs font-bold text-[#4F46E5] dark:text-[#818CF8] transition-colors hover:bg-[#4F46E5] hover:text-white cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
                             >
                               Iniciar
                             </button>}
@@ -1733,7 +1755,7 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                                   setEditingTemplateId(t.id);
                                 }
                               }}
-                              className="inline-flex min-h-11 items-center justify-center gap-1 rounded-xl px-2 text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-muted)] sm:px-3 cursor-pointer"
+                              className="inline-flex min-h-11 items-center justify-center gap-1 rounded-xl px-2 text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-muted)] sm:px-3 cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
                             >
                               <AppIcon name="edit" className="h-4 w-4 text-[var(--text-soft)]" />
                               {isEditing ? 'Cerrar' : 'Editar'}
@@ -2571,33 +2593,21 @@ const RoutineExercisesEditorList: React.FC<RoutineExercisesEditorListProps> = ({
                 : '0 kg';
             const itemProps = reorder.getItemProps(exIdx);
             const isDraggingRow = itemProps['data-dragging'] === 'true';
-            const dropPosition = itemProps['data-drop-position'];
 
             return (
               <div
                 key={ex.id || exIdx}
                 {...itemProps}
-                className={`relative flex min-h-12 items-center gap-2 rounded-xl border bg-[var(--card)] px-2 py-1.5 transition-all ${
+                {...reorder.getCompactRowDragProps(exIdx)}
+                className={`relative flex min-h-12 items-center gap-2 rounded-xl border bg-[var(--card)] pr-2.5 pl-0.5 py-1 select-none md:cursor-grab md:active:cursor-grabbing ${
                   isDraggingRow
-                    ? 'border-[#4F46E5] ring-2 ring-[#4F46E5]/30 shadow-lg scale-[1.01]'
-                    : 'border-[var(--border)]'
+                    ? 'border-[#4F46E5]/70 ring-1 ring-[#4F46E5]/30 shadow-xl z-30'
+                    : 'border-[var(--border)] hover:border-[var(--border-strong)]'
                 }`}
               >
-                {dropPosition === 'before' && (
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -top-1 inset-x-2 h-0.5 rounded-full bg-[#4F46E5]"
-                  />
-                )}
-                {dropPosition === 'after' && (
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -bottom-1 inset-x-2 h-0.5 rounded-full bg-[#4F46E5]"
-                  />
-                )}
                 <button
                   {...reorder.getHandleProps(exIdx, ex.name)}
-                  className="flex h-11 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--text-soft)] hover:text-[var(--text)] cursor-grab active:cursor-grabbing outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                  className="flex min-h-12 w-12 shrink-0 items-center justify-center rounded-lg text-[var(--text-soft)] hover:text-[var(--text)] cursor-grab active:cursor-grabbing outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
                 >
                   <GripVertical className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -2616,7 +2626,9 @@ const RoutineExercisesEditorList: React.FC<RoutineExercisesEditorListProps> = ({
                   {ex.name}
                 </span>
                 <span className="shrink-0 text-xs font-medium tabular-nums text-[var(--text-soft)] pr-1">
-                  {setsCount}×{reps} · {loadLabel}
+                  {setsCount}×{reps}{' '}
+                  <span aria-hidden="true" className="inline-block px-0.5 text-[var(--text-faint)]">·</span>{' '}
+                  {loadLabel}
                 </span>
               </div>
             );
@@ -2636,35 +2648,22 @@ const RoutineExercisesEditorList: React.FC<RoutineExercisesEditorListProps> = ({
               : null;
             const itemProps = reorder.getItemProps(exIdx);
             const isDraggingCard = itemProps['data-dragging'] === 'true';
-            const dropPosition = itemProps['data-drop-position'];
 
             return (
               <section
                 key={ex.id || exIdx}
                 {...itemProps}
-                className={`relative rounded-2xl bg-[var(--card)] p-3 shadow-xs transition-all sm:p-4 ${
+                className={`relative rounded-2xl bg-[var(--card)] p-3 shadow-xs sm:p-4 ${
                   isDraggingCard
-                    ? 'ring-2 ring-[#4F46E5] shadow-lg scale-[1.005]'
+                    ? 'ring-2 ring-[#4F46E5]/70 shadow-xl z-30'
                     : 'ring-1 ring-inset ring-[var(--border)]'
                 }`}
               >
-                {dropPosition === 'before' && (
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -top-1.5 inset-x-3 h-0.5 rounded-full bg-[#4F46E5]"
-                  />
-                )}
-                {dropPosition === 'after' && (
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -bottom-1.5 inset-x-3 h-0.5 rounded-full bg-[#4F46E5]"
-                  />
-                )}
                 <div className="flex items-center gap-2">
                   {exercises.length > 1 && (
                     <button
                       {...reorder.getHandleProps(exIdx, ex.name)}
-                      className="-ml-1 flex h-11 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-soft)] hover:text-[var(--text)] cursor-grab active:cursor-grabbing outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                      className="-ml-1 flex h-11 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-soft)] hover:text-[var(--text)] cursor-grab active:cursor-grabbing outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
                     >
                       <GripVertical className="h-4 w-4" aria-hidden="true" />
                     </button>
