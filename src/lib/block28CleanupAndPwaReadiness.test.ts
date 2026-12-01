@@ -198,8 +198,17 @@ test('Bloque 28.5: index.html cumple estándar móvil/PWA y syncDocumentThemeCol
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 
   assert.match(html, /<html\s+lang="es">/);
-  assert.match(html, /<title>Celestian LifeOS<\/title>/);
+  assert.match(html, /<title>Celestian LifeOS — Tu espacio personal todo en uno<\/title>/);
   assert.match(html, /<meta\s+name="description"\s+content="[^"]+"/);
+  assert.match(html, /<meta\s+property="og:type"\s+content="website"\s*\/>/);
+  assert.match(html, /<meta\s+property="og:url"\s+content="https:\/\/lifeosanywhere\.web\.app\/"\s*\/>/);
+  assert.match(html, /<meta\s+property="og:title"\s+content="Celestian LifeOS — Tu espacio personal todo en uno"\s*\/>/);
+  assert.match(html, /<meta\s+property="og:description"\s+content="[^"]+"\s*\/>/);
+  assert.match(html, /<meta\s+property="og:image"\s+content="https:\/\/lifeosanywhere\.web\.app\/lifeos-icon-512\.png"\s*\/>/);
+  assert.match(html, /<meta\s+name="twitter:card"\s+content="summary"\s*\/>/);
+  assert.match(html, /<meta\s+name="twitter:title"\s+content="Celestian LifeOS — Tu espacio personal todo en uno"\s*\/>/);
+  assert.match(html, /<meta\s+name="twitter:description"\s+content="[^"]+"\s*\/>/);
+  assert.match(html, /<meta\s+name="twitter:image"\s+content="https:\/\/lifeosanywhere\.web\.app\/lifeos-icon-512\.png"\s*\/>/);
   assert.match(html, /<meta\s+name="viewport"\s+content="width=device-width,\s*initial-scale=1\.0,\s*viewport-fit=cover"\s*\/>/);
   assert.doesNotMatch(html, /user-scalable\s*=\s*no|maximum-scale\s*=\s*1/i, 'No debe bloquear zoom por accesibilidad');
   assert.match(html, /<link\s+rel="apple-touch-icon"\s+href="\/lifeos-icon-180\.png"\s*\/>/);

@@ -218,7 +218,12 @@ test('Bloque 25.3: Las 3 páginas públicas HTML cumplen estándar Google Play, 
     assert.match(html, /prefers-color-scheme:\s*light/, `${name}: soporte nativo modo claro`);
     assert.match(html, /En resumen/, `${name}: caja destacada inicial "En resumen"`);
     assert.match(html, /Volver a Celestian LifeOS/, `${name}: enlace de regreso unificado`);
-    assert.match(html, /correachristian03@gmail\.com/, `${name}: correo de contacto unificado`);
+    if (name === 'creditos.html') {
+      assert.match(html, /mailto:[^"]+/, `${name}: enlace de contacto mailto presente`);
+    } else {
+      assert.match(html, /celestianapp@gmail\.com/, `${name}: correo oficial de contacto celestianapp@gmail.com`);
+      assert.doesNotMatch(html, /correachristian03@gmail\.com/i, `${name}: sin correo personal expuesto`);
+    }
 
     // Enlaces cruzados válidos entre las 3 páginas + inicio
     assert.match(html, /href="\/"/, `${name}: enlace a inicio`);
