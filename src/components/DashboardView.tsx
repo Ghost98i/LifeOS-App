@@ -50,6 +50,7 @@ import {
 } from '../lib/todayControlCenter';
 import { contextForDate } from '../lib/contextSummary';
 import { startGymSession } from '../lib/gymFlows';
+import { reorderUntimedDayEntries, type UntimedOrderRef } from '../lib/reorderFlows';
 
 const DailyStatusModal = lazyWithPreload(() =>
   import('./DailyStatusModal').then((module) => ({ default: module.DailyStatusModal }))
@@ -776,6 +777,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
+  const handleReorderUntimedToday = (
+    orderedEntries: TodayAgendaEntry[],
+    fromIndex: number,
+    toIndex: number
+  ) => {
+    const refs: UntimedOrderRef[] = orderedEntries.map((entry) => {
+      if (entry.source === 'extra') return { kind: 'extra', id: entry.id };
+      if (entry.source === 'agenda') return { kind: 'block', id: entry.id };
+      if (entry.source === 'calendar') return { kind: 'event', id: entry.id };
+      if (entry.source === 'priority') return { kind: 'priority', id: entry.priorityId || entry.id };
+      if (entry.source === 'proyecto') return { kind: 'project_task', id: entry.id };
+      return { kind: 'other', id: entry.id };
+    });
+    onUpdateState((draft) => {
+      reorderUntimedDayEntries(draft, todayIso, refs, fromIndex, toIndex);
+    });
+  };
+
   const openAgendaDestination = () => {
     if (isModuleEnabled(state, 'agenda')) onNavigate('agenda');
     else if (isModuleEnabled(state, 'calendario')) onNavigate('calendario');
@@ -1046,6 +1065,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           onToggleExtra={handleToggleExtraDirect}
           onRescheduleExtra={handleRescheduleExtra}
           onMoveAllPastToToday={handleMoveAllPastToToday}
+          onReorderUntimed={handleReorderUntimedToday}
           initialFocusId={initialFocusId}
           focusNonce={focusNonce}
           openLabel={agendaOpenLabel}

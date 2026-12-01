@@ -19,6 +19,7 @@ export interface AgendaBlock {
   effort?: EffortLevel;
   /** ID of a linked UnifiedTask (TodayExtra or ProjectTask). Purely referential — completing a session does NOT auto-complete the task. */
   linkedTaskId?: string;
+  sortOrder?: number;
 }
 
 export type AgendaWeek = Record<DayKey, AgendaBlock[]>;
@@ -31,6 +32,7 @@ export interface TaskRecurring {
   effort?: EffortLevel;
   /** Optional local time for agenda presentation. Older routines remain untimed. */
   time?: string;
+  sortOrder?: number;
 }
 
 export interface TodayExtra {
@@ -46,6 +48,7 @@ export interface TodayExtra {
   dependsOn?: string[];
   linkedType?: 'study' | 'gym' | 'calendar' | 'project' | null;
   linkedId?: string | null;
+  sortOrder?: number;
 }
 
 export interface DailyPriority {
@@ -54,6 +57,7 @@ export interface DailyPriority {
   text: string;
   done?: boolean;
   rank?: number;
+  sortOrder?: number;
   /** Reasons why Smart Priorities 2.0 recommended this item. Used for display only. */
   reasons?: string[];
 }
@@ -154,6 +158,7 @@ export interface Account {
   initialBalance?: number;
   lastReconciledAt?: string | null;
   currency?: string;
+  sortOrder?: number;
 }
 
 export interface Subscription {
@@ -588,6 +593,12 @@ export interface GymActiveTimer {
   remainingSecondsWhenPaused?: number | null;
 }
 
+export interface CustomGymBar {
+  id: string;
+  label: string;
+  weightKg: number;
+}
+
 export interface GymSettings {
   restBetweenSetsSeconds?: number;
   restBetweenExercisesSeconds?: number;
@@ -595,6 +606,7 @@ export interface GymSettings {
   showQuickRestAdjustments?: boolean;
   allowManualRestEditing?: boolean;
   availablePlates?: number[];
+  customBars?: CustomGymBar[];
 }
 
 export interface Gym {
@@ -639,6 +651,7 @@ export interface Subject {
   name: string;
   programId?: string | null;
   topics?: StudyTopic[];
+  sortOrder?: number;
   updatedAt?: number;
   createdAt?: number;
 }
@@ -901,6 +914,7 @@ export interface CalendarEvent {
   recurring: boolean;
   linkedTaskId?: string;
   linkedType?: 'task' | 'study' | 'gym' | 'custom';
+  sortOrder?: number;
 }
 
 export type GoalLinkedSource = 'weight' | 'available' | 'gym_sessions' | 'study_hours' | 'resale_profit' | 'net_worth';
@@ -922,6 +936,7 @@ export interface ProjectTask {
   priority?: 'alta' | 'media' | 'baja';
   effort?: EffortLevel;
   dependsOn?: string[];
+  sortOrder?: number;
 }
 
 export type ProjectStatus = 'activo' | 'en_pausa' | 'completado' | 'cancelado';
@@ -957,6 +972,7 @@ export interface Postit {
   pinned?: boolean;
   archived?: boolean;
   tags?: string[];
+  sortOrder?: number;
   createdAt?: string;
   updatedAt?: string;
 }

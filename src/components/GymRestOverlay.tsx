@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { LifeOSState } from '../types';
-import { playTimerCountdownTone } from '../lib/audio';
 import { isModuleEnabled } from '../lib/moduleVisibility';
 import { applyGymRestTimerAdjustment, getGymSettings, toggleGymRestTimerPause } from '../lib/gymFlows';
+import { syncGymActiveResumeTimer } from '../lib/gymActiveResume';
 import {
+  evaluateRestTimerAlerts,
   getRestTimerSnapshot,
+  markRestCycleCompleted,
   resolveRestTimerContext,
-  triggerRestTimerCompletionAlert,
 } from '../lib/gymRestTimer';
 import { useScreenWakeLock } from '../hooks/useScreenWakeLock';
 
@@ -31,37 +32,38 @@ export const GymRestOverlay: React.FC<GymRestOverlayProps> = ({ state, onUpdateS
     setNowMs(Date.now());
     lastChimeSecondRef.current = null;
     if (!timer || timer.pausedAt) return;
+    const wasAlreadyExpiredOnMount = timer.endsAt <= Date.now();
+    if (wasAlreadyExpiredOnMount) {
+      markRestCycleCompleted(timer);
+    }
 
     const refresh = () => {
       const now = Date.now();
       setNowMs(now);
-      const snap = getRestTimerSnapshot(timer, now);
-      if (!snap) return;
-
-      if (
-        !snap.isOvertime
-        && snap.remainingSeconds <= 3
-        && snap.remainingSeconds >= 1
-        && lastChimeSecondRef.current !== snap.remainingSeconds
-      ) {
-        lastChimeSecondRef.current = snap.remainingSeconds;
-        playTimerCountdownTone(snap.remainingSeconds);
-      }
-
-      if (snap.isOvertime) {
-        const ctx = resolveRestTimerContext(timer, state.gym.sessions);
-        triggerRestTimerCompletionAlert(timer, ctx, now);
-      }
+      const ctx = resolveRestTimerContext(timer, state.gym.sessions);
+      const alertRes = evaluateRestTimerAlerts(timer, {
+        nowMs: now,
+        lastChimeSecond: lastChimeSecondRef.current,
+        suppressedOnMount: wasAlreadyExpiredOnMount,
+        isVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+        context: ctx,
+      });
+      lastChimeSecondRef.current = alertRes.nextChimeSecond;
     };
 
     refresh();
     const interval = window.setInterval(refresh, 250);
+    const handleVis = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
     window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('pageshow', refresh);
+    document.addEventListener('visibilitychange', handleVis);
     return () => {
       window.clearInterval(interval);
       window.removeEventListener('focus', refresh);
-      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('pageshow', refresh);
+      document.removeEventListener('visibilitychange', handleVis);
     };
   }, [timer, state.gym.sessions]);
 
@@ -69,19 +71,27 @@ export const GymRestOverlay: React.FC<GymRestOverlayProps> = ({ state, onUpdateS
   useScreenWakeLock(isWakeLockNeeded);
   if (!isModuleEnabled(state, 'gimnasio') || !timer || !snapshot) return null;
 
+  const activeSession = state.gym.sessions.find((s) => s.id === timer.sessionId)
+    || state.gym.sessions.find((s) => s.status === 'active')
+    || null;
+
   const change = (delta: number) => {
     if (!timer) return;
+    let nextTimer = timer;
     onUpdateState((draft) => {
       if (!draft.gym.activeTimer) return;
       const result = applyGymRestTimerAdjustment(draft.gym.activeTimer, delta);
       draft.gym.activeTimer = result.timer;
+      nextTimer = result.timer as typeof timer;
     });
+    syncGymActiveResumeTimer(timer.sessionId || activeSession?.id, nextTimer ?? null, activeSession);
   };
 
   const dismissTimer = () => {
     onUpdateState((draft) => {
       draft.gym.activeTimer = null;
     });
+    syncGymActiveResumeTimer(timer.sessionId || activeSession?.id, null, activeSession);
   };
 
   const statusLabel = isOvertime
@@ -143,9 +153,16 @@ export const GymRestOverlay: React.FC<GymRestOverlayProps> = ({ state, onUpdateS
             <button
               type="button"
               aria-label={isPaused ? 'Reanudar descanso' : 'Pausar descanso'}
-              onClick={() => onUpdateState((draft) => {
-                if (draft.gym.activeTimer) draft.gym.activeTimer = toggleGymRestTimerPause(draft.gym.activeTimer);
-              })}
+              onClick={() => {
+                let updatedTimer = timer;
+                onUpdateState((draft) => {
+                  if (draft.gym.activeTimer) {
+                    draft.gym.activeTimer = toggleGymRestTimerPause(draft.gym.activeTimer);
+                    updatedTimer = draft.gym.activeTimer;
+                  }
+                });
+                syncGymActiveResumeTimer(timer.sessionId || activeSession?.id, updatedTimer, activeSession);
+              }}
               className="min-h-[44px] sm:min-h-10 rounded-xl border border-[var(--border)] bg-[var(--card-subtle)] px-2.5 text-xs font-semibold text-[var(--text)] hover:bg-[var(--surface-muted)] active:scale-95 transition-all cursor-pointer"
             >
               {isPaused ? 'Reanudar' : 'Pausar'}

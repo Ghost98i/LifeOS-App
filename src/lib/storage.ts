@@ -1,5 +1,6 @@
 import {
   LifeOSState,
+  Account,
   DayKey,
   InstallmentSchedule,
   InstallmentFrequency,
@@ -12,6 +13,8 @@ import {
   StudyProgram,
   StudyProgramKind,
   StudyTopicPracticeStats,
+  Subject,
+  TaskRecurring,
 } from '../types';
 import { assertCommercialTransition } from './commercialTransition';
 import { migrateGym } from './gymMigration';
@@ -799,6 +802,20 @@ function isPlainRecord(value: unknown): value is Record<string, any> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
+function sortByOptionalSortOrder<T extends { sortOrder?: number }>(items: T[]): T[] {
+  if (!items.some((item) => typeof item.sortOrder === 'number' && Number.isFinite(item.sortOrder))) {
+    return items;
+  }
+  return items
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const ao = typeof a.item.sortOrder === 'number' && Number.isFinite(a.item.sortOrder) ? a.item.sortOrder : Number.MAX_SAFE_INTEGER;
+      const bo = typeof b.item.sortOrder === 'number' && Number.isFinite(b.item.sortOrder) ? b.item.sortOrder : Number.MAX_SAFE_INTEGER;
+      return ao !== bo ? ao - bo : a.idx - b.idx;
+    })
+    .map((entry) => entry.item);
+}
+
 export function normalizeStoredState(raw: unknown): LifeOSState {
   const def = defaultState();
   if (!isPlainRecord(raw)) {
@@ -846,6 +863,7 @@ export function normalizeStoredState(raw: unknown): LifeOSState {
           tags: Array.isArray(p.tags) && p.tags.length > 0
             ? p.tags.map((t: any) => String(t || '').trim().toLowerCase()).filter(Boolean)
             : undefined,
+          ...(typeof p.sortOrder === 'number' && Number.isFinite(p.sortOrder) ? { sortOrder: p.sortOrder } : {}),
           createdAt: typeof p.createdAt === 'string' ? p.createdAt : undefined,
           updatedAt: typeof p.updatedAt === 'string' ? p.updatedAt : undefined,
         }))
@@ -888,7 +906,7 @@ export function normalizeStoredState(raw: unknown): LifeOSState {
       return normalized;
     })(),
     accounts: Array.isArray(rawFinance.accounts)
-      ? rawFinance.accounts.filter(isPlainRecord).map((acc: any) => {
+      ? sortByOptionalSortOrder<Account>(rawFinance.accounts.filter(isPlainRecord).map((acc: any): Account => {
           const id = typeof acc.id === 'string' ? acc.id : uid();
           const name = typeof acc.name === 'string' ? acc.name : 'Cuenta';
           const parsedBalance = Number(acc.balance ?? 0);
@@ -920,8 +938,9 @@ export function normalizeStoredState(raw: unknown): LifeOSState {
             initialBalance,
             lastReconciledAt: typeof acc.lastReconciledAt === 'string' ? acc.lastReconciledAt : undefined,
             currency: typeof acc.currency === 'string' && acc.currency.trim() ? acc.currency.trim() : undefined,
+            ...(typeof acc.sortOrder === 'number' && Number.isFinite(acc.sortOrder) ? { sortOrder: acc.sortOrder } : {}),
           };
-        })
+        }))
       : def.finance.accounts,
     debts: Array.isArray(rawFinance.debts) ? rawFinance.debts.filter(isPlainRecord) : [],
     investments: Array.isArray(rawFinance.investments) ? rawFinance.investments.filter(isPlainRecord) : [],
@@ -1090,6 +1109,7 @@ export function normalizeStoredState(raw: unknown): LifeOSState {
               priority: ['alta', 'media', 'baja'].includes(t.priority) ? t.priority : undefined,
               effort: typeof t.effort === 'string' ? t.effort : undefined,
               dependsOn: Array.isArray(t.dependsOn) ? t.dependsOn.filter((id: any) => typeof id === 'string') : undefined,
+              ...(typeof t.sortOrder === 'number' && Number.isFinite(t.sortOrder) ? { sortOrder: t.sortOrder } : {}),
             }))
           : [],
         blockers: typeof p.blockers === 'string' ? p.blockers : undefined,
@@ -1127,6 +1147,7 @@ export function normalizeStoredState(raw: unknown): LifeOSState {
         dependsOn: Array.isArray(x.dependsOn) ? x.dependsOn.filter((id: any) => typeof id === 'string') : undefined,
         linkedType: typeof x.linkedType === 'string' ? x.linkedType : undefined,
         linkedId: typeof x.linkedId === 'string' ? x.linkedId : undefined,
+        ...(typeof x.sortOrder === 'number' && Number.isFinite(x.sortOrder) ? { sortOrder: x.sortOrder } : {}),
       }))
     : [];
 
@@ -1151,12 +1172,13 @@ export function normalizeStoredState(raw: unknown): LifeOSState {
               activity: typeof b.activity === 'string' ? b.activity : '',
               effort: typeof b.effort === 'string' ? b.effort : undefined,
               linkedTaskId: typeof b.linkedTaskId === 'string' ? b.linkedTaskId : undefined,
+              ...(typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? { sortOrder: b.sortOrder } : {}),
             }))
           : normalized[day] || [];
       }
       return normalized;
     })(),
-    tasksRecurring: Array.isArray(candidate.tasksRecurring) ? candidate.tasksRecurring.filter(isPlainRecord) : def.tasksRecurring,
+    tasksRecurring: Array.isArray(candidate.tasksRecurring) ? sortByOptionalSortOrder<TaskRecurring>(candidate.tasksRecurring.filter(isPlainRecord) as TaskRecurring[]) : def.tasksRecurring,
     taskLog: isPlainRecord(candidate.taskLog) ? candidate.taskLog : {},
     todayExtras,
     dailyPriorities: Array.isArray(candidate.dailyPriorities) ? candidate.dailyPriorities.filter(isPlainRecord) : [],
@@ -1186,7 +1208,7 @@ export function normalizeStoredState(raw: unknown): LifeOSState {
           }
         : {}),
       subjects: Array.isArray(rawStudy.subjects)
-        ? rawStudy.subjects.filter(isPlainRecord).map((sub: any) => ({
+        ? sortByOptionalSortOrder<Subject>(rawStudy.subjects.filter(isPlainRecord).map((sub: any) => ({
             ...sub,
             ...(typeof sub?.programId === 'string' && sub.programId.trim()
               ? { programId: sub.programId.trim() }
@@ -1229,7 +1251,7 @@ export function normalizeStoredState(raw: unknown): LifeOSState {
                     }),
                 }
               : {}),
-          }))
+          })))
         : [],
       exams: Array.isArray(rawStudy.exams)
         ? rawStudy.exams.filter(isPlainRecord).map((ex: any) => ({

@@ -1,7 +1,8 @@
 import type { GymActiveTimer, GymSession } from '../types';
-import { playSound } from './audio';
+import { playSound, playTimerCountdownTone } from './audio';
 
 export const REST_NOTIFICATION_STORAGE_KEY = 'lifeos_gym_rest_notify_enabled';
+export const REST_COMPLETION_STALE_GRACE_MS = 2500;
 const MAX_TRACKED_CYCLES = 24;
 
 export interface RestTimerSnapshot {
@@ -97,6 +98,17 @@ export function consumeRestTimerCompletion(
   }
   completedCycles.add(key);
   return true;
+}
+
+export function markRestCycleCompleted(timer: GymActiveTimer | null | undefined): void {
+  if (!timer || !Number.isFinite(timer.endsAt)) return;
+  const key = getRestTimerCycleKey(timer);
+  if (completedCycles.has(key)) return;
+  if (completedCycles.size >= MAX_TRACKED_CYCLES) {
+    const oldest = completedCycles.values().next().value;
+    if (oldest !== undefined) completedCycles.delete(oldest);
+  }
+  completedCycles.add(key);
 }
 
 export function resetRestCycleCompletionTracker(): void {
@@ -246,4 +258,90 @@ export function triggerRestTimerCompletionAlert(
     tag: context?.tag ?? (timer ? `celestian-gym-rest-${getRestTimerCycleKey(timer)}` : 'celestian-gym-rest'),
   });
   return true;
+}
+
+export interface EvaluateRestTimerAlertsOptions {
+  nowMs?: number;
+  lastChimeSecond: number | null;
+  suppressedOnMount?: boolean;
+  isVisible?: boolean;
+  context?: RestNotificationContext;
+  staleGraceMs?: number;
+}
+
+export interface EvaluateRestTimerAlertsResult {
+  snapshot: RestTimerSnapshot | null;
+  nextChimeSecond: number | null;
+  playedCountdownSecond: number | null;
+  triggeredCompletion: boolean;
+  suppressedStaleOvertime: boolean;
+}
+
+/**
+ * Evaluates countdown (3-2-1) and completion audio/vibration alerts from real timestamp delta,
+ * strictly suppressing stale/belated beeps when resuming or reloading after the timer already expired.
+ */
+export function evaluateRestTimerAlerts(
+  timer: GymActiveTimer | null | undefined,
+  options: EvaluateRestTimerAlertsOptions
+): EvaluateRestTimerAlertsResult {
+  const nowMs = options.nowMs ?? Date.now();
+  const snapshot = getRestTimerSnapshot(timer, nowMs);
+  if (!timer || !snapshot || snapshot.isPaused) {
+    return {
+      snapshot,
+      nextChimeSecond: options.lastChimeSecond,
+      playedCountdownSecond: null,
+      triggeredCompletion: false,
+      suppressedStaleOvertime: false,
+    };
+  }
+
+  if (snapshot.isOvertime) {
+    const staleGraceMs = options.staleGraceMs ?? REST_COMPLETION_STALE_GRACE_MS;
+    const elapsedPastEnd = nowMs - timer.endsAt;
+    if (options.suppressedOnMount || elapsedPastEnd > staleGraceMs) {
+      markRestCycleCompleted(timer);
+      return {
+        snapshot,
+        nextChimeSecond: options.lastChimeSecond,
+        playedCountdownSecond: null,
+        triggeredCompletion: false,
+        suppressedStaleOvertime: true,
+      };
+    }
+
+    const triggeredCompletion = triggerRestTimerCompletionAlert(timer, options.context, nowMs);
+    return {
+      snapshot,
+      nextChimeSecond: options.lastChimeSecond,
+      playedCountdownSecond: null,
+      triggeredCompletion,
+      suppressedStaleOvertime: false,
+    };
+  }
+
+  if (
+    options.isVisible !== false
+    && snapshot.remainingSeconds <= 3
+    && snapshot.remainingSeconds >= 1
+    && options.lastChimeSecond !== snapshot.remainingSeconds
+  ) {
+    playTimerCountdownTone(snapshot.remainingSeconds);
+    return {
+      snapshot,
+      nextChimeSecond: snapshot.remainingSeconds,
+      playedCountdownSecond: snapshot.remainingSeconds,
+      triggeredCompletion: false,
+      suppressedStaleOvertime: false,
+    };
+  }
+
+  return {
+    snapshot,
+    nextChimeSecond: options.lastChimeSecond,
+    playedCountdownSecond: null,
+    triggeredCompletion: false,
+    suppressedStaleOvertime: false,
+  };
 }

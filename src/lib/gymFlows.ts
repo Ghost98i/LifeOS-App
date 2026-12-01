@@ -35,7 +35,7 @@ import {
   propagateExerciseConfiguration,
 } from './gymMigration';
 import { gymSyncPath } from './gymSync';
-import { DEFAULT_AVAILABLE_PLATES, normalizeAvailablePlates } from './gymPlates';
+import { DEFAULT_AVAILABLE_PLATES, normalizeAvailablePlates, normalizeCustomBars } from './gymPlates';
 import { recordEntityDeletion } from './syncMerge';
 
 export function getActiveGymSession(gym: Gym, _referenceDate?: string): GymSession | null {
@@ -155,6 +155,23 @@ export function deleteGymTemplate(gym: Gym, templateId: string): boolean {
   const previousLength = gym.routineTemplates.length;
   gym.routineTemplates = gym.routineTemplates.filter((template) => template.id !== templateId);
   return gym.routineTemplates.length !== previousLength;
+}
+
+export function reorderGymRoutineTemplate(gym: Gym, fromIndex: number, toIndex: number): boolean {
+  const templates = gym.routineTemplates;
+  if (!Array.isArray(templates) || templates.length <= 1) return false;
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    fromIndex >= templates.length ||
+    toIndex < 0 ||
+    toIndex >= templates.length
+  ) {
+    return false;
+  }
+  const [moved] = templates.splice(fromIndex, 1);
+  templates.splice(toIndex, 0, moved);
+  return true;
 }
 
 export function updateGymTemplate(
@@ -652,6 +669,7 @@ export const DEFAULT_GYM_SETTINGS: Required<GymSettings> = {
   showQuickRestAdjustments: true,
   allowManualRestEditing: false,
   availablePlates: [...DEFAULT_AVAILABLE_PLATES],
+  customBars: [],
 };
 
 export function getGymSettings(gym?: Gym | null): Required<GymSettings> {
@@ -673,6 +691,7 @@ export function getGymSettings(gym?: Gym | null): Required<GymSettings> {
       ? Boolean(settings.allowManualRestEditing)
       : DEFAULT_GYM_SETTINGS.allowManualRestEditing,
     availablePlates: normalizeAvailablePlates(settings?.availablePlates),
+    customBars: normalizeCustomBars(settings?.customBars),
   };
 }
 

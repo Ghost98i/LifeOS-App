@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { LifeOSState } from '../types';
 import { AppIcon } from './AppIcon';
-import { playTimerCountdownTone } from '../lib/audio';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import {
   applyGymRestTimerAdjustment,
@@ -9,10 +8,12 @@ import {
   setGymRestTimerRemaining,
   toggleGymRestTimerPause,
 } from '../lib/gymFlows';
+import { syncGymActiveResumeTimer } from '../lib/gymActiveResume';
 import {
+  evaluateRestTimerAlerts,
   getRestTimerSnapshot,
+  markRestCycleCompleted,
   resolveRestTimerContext,
-  triggerRestTimerCompletionAlert,
 } from '../lib/gymRestTimer';
 
 interface GymRestTimerBarProps {
@@ -55,39 +56,41 @@ export const GymRestTimerBar: React.FC<GymRestTimerBarProps> = ({
   const triggerDismiss = useCallback(() => {
     if (onSkip) return onSkip();
     if (onComplete) return onComplete();
+    syncGymActiveResumeTimer(timer?.sessionId, null);
     return onUpdateState((draft) => { draft.gym.activeTimer = null; });
-  }, [onComplete, onSkip, onUpdateState]);
+  }, [onComplete, onSkip, onUpdateState, timer?.sessionId]);
 
   const togglePause = () => {
+    let nextTimer = timer ?? null;
     onUpdateState((draft) => {
       if (draft.gym.activeTimer) {
         draft.gym.activeTimer = toggleGymRestTimerPause(draft.gym.activeTimer);
+        nextTimer = draft.gym.activeTimer;
       }
     });
+    syncGymActiveResumeTimer(timer?.sessionId, nextTimer);
   };
 
   // The display is derived from the persisted timestamp on every tick and wake-up.
   // The SVG only visualizes that value; it is never used as a second clock.
   useEffect(() => {
+    const wasAlreadyExpiredOnMount = Boolean(timer && !isPaused && timer.endsAt <= Date.now());
+    if (wasAlreadyExpiredOnMount && timer) {
+      markRestCycleCompleted(timer);
+    }
+
     const tick = () => {
       const now = Date.now();
       setNowMs(now);
-      const snap = getRestTimerSnapshot(timer, now);
-      if (!snap || isPaused) return;
-
-      if (
-        !snap.isOvertime
-        && snap.remainingSeconds <= 3
-        && snap.remainingSeconds >= 1
-        && lastChimeSecondRef.current !== snap.remainingSeconds
-      ) {
-        lastChimeSecondRef.current = snap.remainingSeconds;
-        playTimerCountdownTone(snap.remainingSeconds);
-      }
-      if (snap.isOvertime && timer) {
-        const ctx = resolveRestTimerContext(timer, state.gym.sessions);
-        triggerRestTimerCompletionAlert(timer, ctx, now);
-      }
+      const ctx = resolveRestTimerContext(timer, state.gym.sessions);
+      const alertRes = evaluateRestTimerAlerts(timer, {
+        nowMs: now,
+        lastChimeSecond: lastChimeSecondRef.current,
+        suppressedOnMount: wasAlreadyExpiredOnMount,
+        isVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+        context: ctx,
+      });
+      lastChimeSecondRef.current = alertRes.nextChimeSecond;
     };
 
     tick();
@@ -97,16 +100,21 @@ export const GymRestTimerBar: React.FC<GymRestTimerBarProps> = ({
       if (document.visibilityState === 'visible') tick();
     };
     document.addEventListener('visibilitychange', handleWake);
-    window.addEventListener('focus', handleWake);
+    window.addEventListener('focus', tick);
+    window.addEventListener('pageshow', tick);
     return () => {
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', handleWake);
-      window.removeEventListener('focus', handleWake);
+      window.removeEventListener('focus', tick);
+      window.removeEventListener('pageshow', tick);
     };
   }, [timerEndsAt, isPaused, timer, state.gym.sessions]);
 
   const snapshot = getRestTimerSnapshot(timer, nowMs);
   const settings = getGymSettings(state.gym);
+  const activeSession = state.gym.sessions.find((s) => s.id === timer?.sessionId)
+    || state.gym.sessions.find((s) => s.status === 'active')
+    || null;
 
   const adjustTimer = (deltaSeconds: number) => {
     if (!timer) return;
@@ -115,11 +123,14 @@ export const GymRestTimerBar: React.FC<GymRestTimerBarProps> = ({
       triggerDismiss();
       return;
     }
+    let nextTimer = timer;
     onUpdateState((draft) => {
       if (!draft.gym.activeTimer) return;
       const res = applyGymRestTimerAdjustment(draft.gym.activeTimer, deltaSeconds);
       draft.gym.activeTimer = res.timer;
+      if (res.timer) nextTimer = res.timer;
     });
+    syncGymActiveResumeTimer(timer.sessionId || activeSession?.id, nextTimer, activeSession);
   };
 
   const toggleMinimize = () => {
@@ -137,11 +148,14 @@ export const GymRestTimerBar: React.FC<GymRestTimerBarProps> = ({
 
   const applyManualEdit = () => {
     const nextSeconds = Math.max(1, Math.round(manualSeconds) || 1);
+    let nextTimer = timer ?? null;
     const saved = onUpdateState((draft) => {
       if (!draft.gym.activeTimer) return;
       draft.gym.activeTimer = setGymRestTimerRemaining(draft.gym.activeTimer, nextSeconds, Date.now());
+      nextTimer = draft.gym.activeTimer;
     });
     if (saved === false) return;
+    syncGymActiveResumeTimer(timer?.sessionId || activeSession?.id, nextTimer, activeSession);
     setIsManualEditorOpen(false);
   };
 

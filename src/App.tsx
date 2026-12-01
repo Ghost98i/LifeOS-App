@@ -19,6 +19,10 @@ import {
   isUserPendingOnboarding,
   computeHiddenTabsFromSelection,
 } from './lib/moduleVisibility';
+import {
+  hasStoredActiveGymSessionHint,
+  resolveInitialAppView,
+} from './lib/gymActiveResume';
 import type { CloudSyncStatus, CloudUser } from './lib/cloudSync';
 import type {
   SyncBaselineMap,
@@ -92,6 +96,9 @@ if (typeof window !== 'undefined') {
     const hasExistingData =
       Boolean(window.localStorage.getItem('lifeos-state-v1')) || hasPendingCloudSessionHint();
     if (hasExistingData) {
+      if (hasStoredActiveGymSessionHint()) {
+        void GimnasioView.preload().catch(() => {});
+      }
       void DashboardView.preload().catch(() => {});
     } else {
       void OnboardingView.preload().catch(() => {});
@@ -145,7 +152,10 @@ export default function App() {
     return { state: loaded.state, storageBackend: loaded.backend };
   });
 
-  const [currentView, setCurrentView] = useState<ViewType>('dashboard');
+  const [currentView, setCurrentView] = useState<ViewType>(() =>
+    resolveInitialAppView(state, storageBackend)
+  );
+  const hasExplicitNavigationRef = useRef(false);
   const [isOpenMobile, setIsOpenMobile] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -1354,6 +1364,13 @@ export default function App() {
         if (scoped.backend !== 'ninguno') {
           stateRef.current = scoped.state;
           setStateObj({ state: scoped.state, storageBackend: scoped.backend });
+          if (
+            !hasExplicitNavigationRef.current
+            && resolveInitialAppView(scoped.state, scoped.backend) === 'gimnasio'
+          ) {
+            prefetchViewChunk('gimnasio');
+            setCurrentView('gimnasio');
+          }
         } else if (!lastUserId || lastUserId === user.uid) {
           saveStoredState(stateRef.current, user.uid);
         } else {
@@ -2791,6 +2808,7 @@ export default function App() {
         setQuickCaptureKind('tarea');
         setIsQuickCaptureOpen(true);
       } else if (resolution.kind === 'navigate') {
+        hasExplicitNavigationRef.current = true;
         prefetchViewChunk(resolution.view);
         setCurrentView(resolution.view);
       }
@@ -2809,6 +2827,7 @@ export default function App() {
       setIsQuickCaptureOpen(true);
     }
     if (action === 'gym' && isModuleEnabled(stateRef.current, 'gimnasio')) {
+      hasExplicitNavigationRef.current = true;
       setCurrentView('gimnasio');
     }
     const viewParam = params.get('view');
@@ -2816,6 +2835,7 @@ export default function App() {
       viewParam &&
       ['dashboard', 'agenda', 'calendario', 'trabajo', 'reventa', 'finanzas', 'gimnasio', 'estudios', 'notas', 'ia', 'config'].includes(viewParam)
     ) {
+      hasExplicitNavigationRef.current = true;
       const targetView = isModuleHidden(stateRef.current, viewParam) ? 'dashboard' : (viewParam as ViewType);
       setCurrentView(targetView);
     }
@@ -2868,6 +2888,7 @@ export default function App() {
     if (view === 'checkout') {
       setIsCheckoutOpen(true);
     } else {
+      hasExplicitNavigationRef.current = true;
       if (view !== 'notas') setInitialNoteId(null);
       setInitialFinanceTab(null);
       setInitialNotesTab(null);
@@ -2884,6 +2905,7 @@ export default function App() {
       handleNavigate('dashboard');
       return;
     }
+    hasExplicitNavigationRef.current = true;
     if (view === 'finanzas') {
       setInitialFinanceTab((options?.tab as 'movimientos' | 'cuentas' | 'analisis' | 'proyeccion') || null);
       setInitialFocusId(options?.focusId || null);
@@ -2907,6 +2929,7 @@ export default function App() {
 
   const handleOpenNote = (noteId: string) => {
     if (isModuleHidden(stateRef.current, 'notas')) return;
+    hasExplicitNavigationRef.current = true;
     setInitialNoteId(noteId);
     setCurrentView('notas');
     window.scrollTo({ top: 0, behavior: 'auto' });
@@ -2919,6 +2942,7 @@ export default function App() {
   }, [state.settings, currentView]);
 
   const handleQuickAction = (view: ViewType, focusId: string, txType?: 'gasto' | 'ingreso') => {
+    hasExplicitNavigationRef.current = true;
     if (txType) setQuickTransactionType(txType);
     setCurrentView(view);
     setTimeout(() => {
