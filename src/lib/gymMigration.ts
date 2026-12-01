@@ -11,7 +11,7 @@ import {
   type RoutineTemplate,
 } from '../types';
 import { isGymIconName } from './gymIconRegistry';
-import { normalizeAvailablePlates } from './gymPlates';
+import { normalizeAvailablePlates, normalizeCustomBars } from './gymPlates';
 import { normalizeGymSyncMetadata } from './gymSync';
 
 interface LegacyExercise {
@@ -251,8 +251,11 @@ export function migrateExercise(
 
   let barWeight = 0;
   if (equipment === 'barra') {
-    if (Number.isFinite(Number((legacy as any).barWeight)) && Number((legacy as any).barWeight) > 0) {
-      barWeight = Number((legacy as any).barWeight);
+    const rawBarWeight = (legacy as any).barWeight;
+    const hasExplicitBarWeight = rawBarWeight !== undefined && rawBarWeight !== null && rawBarWeight !== '';
+    const parsedBarWeight = hasExplicitBarWeight ? Number(rawBarWeight) : NaN;
+    if (Number.isFinite(parsedBarWeight) && parsedBarWeight >= 0 && parsedBarWeight <= 100) {
+      barWeight = Math.round(parsedBarWeight * 100) / 100;
     } else {
       barWeight = inferredEq.barWeight;
     }
@@ -407,6 +410,12 @@ export function migrateGym(value: unknown): Gym {
       : false,
     ...(rawSettings?.availablePlates !== undefined
       ? { availablePlates: normalizeAvailablePlates(rawSettings.availablePlates) }
+      : {}),
+    ...(rawSettings?.customBars !== undefined
+      ? (() => {
+          const normalizedBars = normalizeCustomBars(rawSettings.customBars);
+          return normalizedBars.length > 0 ? { customBars: normalizedBars } : {};
+        })()
       : {}),
   };
   return {

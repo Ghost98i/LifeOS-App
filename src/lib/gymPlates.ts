@@ -1,3 +1,5 @@
+import type { CustomGymBar } from '../types';
+
 export const STANDARD_PLATE_WEIGHTS = [25, 20, 15, 10, 5, 2.5, 1.25] as const;
 
 export const DEFAULT_AVAILABLE_PLATES: readonly number[] = [...STANDARD_PLATE_WEIGHTS];
@@ -68,6 +70,97 @@ export const BAR_WEIGHT_PRESETS = [
   { weight: 10, label: '10 kg', subtitle: 'EZ' },
   { weight: 0, label: '0 kg', subtitle: 'Libre' },
 ] as const;
+
+export const STANDARD_BAR_SELECT_OPTIONS = [
+  { weightKg: 20, label: '20 kg (Olímpica)' },
+  { weightKg: 15, label: '15 kg (Técnica)' },
+  { weightKg: 10, label: '10 kg (W / EZ)' },
+] as const;
+
+export const MAX_CUSTOM_BAR_WEIGHT_KG = 100;
+export const MAX_CUSTOM_BAR_LABEL_LENGTH = 32;
+export const MAX_CUSTOM_BARS_COUNT = 20;
+
+export function sanitizeBarWeight(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw < 0 || raw > MAX_CUSTOM_BAR_WEIGHT_KG) return null;
+    const rounded = Math.round(raw * 100) / 100;
+    return rounded === 0 ? 0 : rounded;
+  }
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const normalized = trimmed.replace(/\s+/g, '').replace(',', '.');
+  if (!/^\d+(?:\.\d+)?$/.test(normalized)) return null;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > MAX_CUSTOM_BAR_WEIGHT_KG) return null;
+  const rounded = Math.round(parsed * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
+}
+
+export function formatBarWeightKg(weightKg: number): string {
+  const safe = sanitizeBarWeight(weightKg) ?? 0;
+  const text = Number.isInteger(safe) ? String(safe) : String(safe).replace('.', ',');
+  return `${text} kg`;
+}
+
+export function sanitizeCustomBarLabel(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\s+/g, ' ').trim().slice(0, MAX_CUSTOM_BAR_LABEL_LENGTH);
+}
+
+export function formatCustomBarOptionLabel(bar: Pick<CustomGymBar, 'weightKg' | 'label'>): string {
+  const cleanLabel = sanitizeCustomBarLabel(bar.label);
+  const weightText = formatBarWeightKg(bar.weightKg);
+  if (!cleanLabel || cleanLabel.toLowerCase() === 'personalizada') {
+    return `${weightText} (Personalizada)`;
+  }
+  return `${weightText} (${cleanLabel})`;
+}
+
+export function normalizeCustomBars(value: unknown): CustomGymBar[] {
+  if (!Array.isArray(value)) return [];
+  const seenIds = new Set<string>();
+  const result: CustomGymBar[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    const item = value[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    const weightKg = sanitizeBarWeight(record.weightKg);
+    if (weightKg === null) continue;
+    const rawId = typeof record.id === 'string' ? record.id.trim() : '';
+    const id = rawId || `custom-bar-${weightKg}-${i}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    const cleanLabel = sanitizeCustomBarLabel(record.label) || 'Personalizada';
+    result.push({ id, label: cleanLabel, weightKg });
+    if (result.length >= MAX_CUSTOM_BARS_COUNT) break;
+  }
+  return result;
+}
+
+export function createCustomBar(input: {
+  weightInput: string | number;
+  label?: string;
+  id?: string;
+}): { bar: CustomGymBar | null; error?: string } {
+  const weightKg = sanitizeBarWeight(input.weightInput);
+  if (weightKg === null) {
+    return {
+      bar: null,
+      error: `Ingresá un peso válido entre 0 y ${MAX_CUSTOM_BAR_WEIGHT_KG} kg.`,
+    };
+  }
+  const cleanLabel = sanitizeCustomBarLabel(input.label) || 'Personalizada';
+  const id = (input.id || '').trim() || `bar-${Math.random().toString(36).slice(2, 8)}-${Date.now().toString(36)}`;
+  return {
+    bar: {
+      id,
+      label: cleanLabel,
+      weightKg,
+    },
+  };
+}
 
 export function getPlateSpec(kg: number): PlateSpec {
   return (

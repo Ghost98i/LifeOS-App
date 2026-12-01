@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Trash2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowUpDown, Check, GripVertical, Trash2 } from 'lucide-react';
 import { LifeOSState } from '../types';
 import { fmtDate, fmtMoney, formatMoney, parseDecimalInput } from '../lib/storage';
 import { getFinanceAccountIcon } from '../lib/financeIcons';
@@ -14,6 +14,8 @@ import {
 import { FinanceAgreementsSection } from './FinanceAgreementsSection';
 import { maskFinancialText } from '../lib/financialPrivacy';
 import { requestConfirm } from '../lib/confirmDialog';
+import { usePointerVerticalReorder } from '../hooks/usePointerVerticalReorder';
+import { reorderFinanceAccounts } from '../lib/reorderFlows';
 
 const CLEAN_FOCUS_RING =
   'outline-none focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/70';
@@ -29,6 +31,7 @@ interface FinanceAccountsViewProps {
   onDeleteInvestment: (id: string) => void;
   onOpenTransfer?: () => void;
   onOpenReconcile?: (accountId: string) => void;
+  initialReorderingAccounts?: boolean;
 }
 
 export const FinanceAccountsView: React.FC<FinanceAccountsViewProps> = ({
@@ -40,9 +43,10 @@ export const FinanceAccountsView: React.FC<FinanceAccountsViewProps> = ({
   onDeleteDebt,
   onAddInvestment,
   onDeleteInvestment,
-  onOpenTransfer,
   onOpenReconcile,
+  initialReorderingAccounts = false,
 }) => {
+  const [isReorderingAccounts, setIsReorderingAccounts] = useState(initialReorderingAccounts);
   // Modal states for adding entities
   const [isAddAccountOpen, setIsAddAccountOpen] = useState(false);
   const [accName, setAccName] = useState('');
@@ -62,6 +66,35 @@ export const FinanceAccountsView: React.FC<FinanceAccountsViewProps> = ({
 
   // Computations
   const accounts = state.finance?.accounts || [];
+  const canReorderAccounts = accounts.length >= 2;
+  const activeReorderAccounts = isReorderingAccounts && canReorderAccounts;
+  const accountsReorder = usePointerVerticalReorder({
+    itemIds: accounts.map((a) => a.id),
+    disabled: !activeReorderAccounts,
+    onReorder: (fromIndex, toIndex) => {
+      onUpdateState((draft) => {
+        if (!draft.finance) return;
+        reorderFinanceAccounts(draft.finance, fromIndex, toIndex);
+      });
+    },
+  });
+
+  useEffect(() => {
+    if (!canReorderAccounts && isReorderingAccounts) {
+      setIsReorderingAccounts(false);
+    }
+  }, [canReorderAccounts, isReorderingAccounts]);
+
+  useEffect(() => {
+    if (!activeReorderAccounts) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !accountsReorder.isDragging) {
+        setIsReorderingAccounts(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeReorderAccounts, accountsReorder.isDragging]);
   const debts = state.finance?.debts || [];
   const investments = state.finance?.investments || [];
   const agreements = state.finance?.agreements || [];
@@ -180,15 +213,28 @@ export const FinanceAccountsView: React.FC<FinanceAccountsViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
-            {onOpenTransfer && (
+            {canReorderAccounts && (
               <button
                 type="button"
-                onClick={onOpenTransfer}
-                className={`finance-control px-3.5 py-2 text-xs font-bold rounded-xl border flex items-center justify-center gap-1.5 cursor-pointer transition-all hover:border-[var(--finance-border-strong)] min-h-[40px] ${CLEAN_FOCUS_RING}`}
-                title="Transferir dinero entre cuentas propias"
+                onClick={() => setIsReorderingAccounts((prev) => !prev)}
+                data-finance-accounts-reorder-toggle="true"
+                aria-pressed={activeReorderAccounts}
+                aria-label={activeReorderAccounts ? 'Terminar de reordenar' : 'Reordenar'}
+                title={activeReorderAccounts ? 'Terminar de reordenar' : 'Reordenar'}
+                className={`min-h-[40px] text-xs font-semibold rounded-xl border inline-flex items-center justify-center cursor-pointer transition-all ${CLEAN_FOCUS_RING} ${
+                  activeReorderAccounts
+                    ? 'px-3 gap-1.5 border-[#4F46E5] bg-[#4F46E5]/10 text-[#4F46E5] dark:text-[#818CF8]'
+                    : 'w-10 finance-control hover:border-[var(--finance-border-strong)]'
+                }`}
               >
-                <AppIcon name="transfer" className="h-4 w-4" />
-                <span>Transferir</span>
+                {activeReorderAccounts ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+                    <span>Listo</span>
+                  </>
+                ) : (
+                  <ArrowUpDown className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                )}
               </button>
             )}
 
@@ -238,18 +284,36 @@ export const FinanceAccountsView: React.FC<FinanceAccountsViewProps> = ({
                 : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5'
             }
           >
-            {accounts.map((account) => {
+            {accounts.map((account, accountIdx) => {
               const hasRecentRecon = Boolean(account.lastReconciledAt);
               const accountIconMeta = getFinanceAccountIcon(account.name);
               const AccountIcon = accountIconMeta.icon;
+              const accountItemProps = accountsReorder.getItemProps(accountIdx);
+              const isDraggingAccount = accountItemProps['data-dragging'] === 'true';
+              const safeAccountLabel = maskFinancialText(account.name, Boolean(state.settings.privacyMode));
               return (
                 <div
                   key={account.id}
-                  className="finance-surface-raised p-4 sm:p-5 rounded-2xl border border-[var(--finance-border)] flex flex-col justify-between gap-3.5 transition-all hover:border-[var(--finance-border-strong)] shadow-2xs"
+                  {...accountItemProps}
+                  data-finance-account-card={account.id}
+                  className={`finance-surface-raised p-4 sm:p-5 rounded-2xl border flex flex-col justify-between gap-3.5 transition-all shadow-2xs ${
+                    isDraggingAccount
+                      ? 'bg-white dark:bg-[#0D111A] border-[#4F46E5] ring-2 ring-[#4F46E5]/50 shadow-xl z-20'
+                      : 'border-[var(--finance-border)] hover:border-[var(--finance-border-strong)]'
+                  }`}
                 >
-                  {/* Top: Icon Badge + Name + Currency + Consistent Trash2 Delete Button */}
+                  {/* Top: Optional Drag Handle + Icon Badge + Name + Currency + Consistent Trash2 Delete Button */}
                   <div className="flex min-w-0 items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      {activeReorderAccounts && (
+                        <button
+                          {...accountsReorder.getHandleProps(accountIdx, safeAccountLabel)}
+                          data-finance-account-handle="true"
+                          className={`-ml-1 flex h-9 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--finance-text-muted)] hover:text-[var(--finance-text-primary)] cursor-grab active:cursor-grabbing transition-colors ${CLEAN_FOCUS_RING}`}
+                        >
+                          <GripVertical className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      )}
                       <div
                         data-finance-account-icon={accountIconMeta.iconName}
                         className={`h-9 w-9 rounded-xl border flex items-center justify-center shrink-0 ${accountIconMeta.containerClass}`}

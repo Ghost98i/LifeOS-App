@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpDown, GripVertical } from 'lucide-react';
+import { ArrowUpDown, Check, GripVertical } from 'lucide-react';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -9,7 +9,7 @@ import {
   Tooltip,
   CartesianGrid,
 } from 'recharts';
-import { DayKey, Exercise, ExerciseEquipment, GymActiveTimer, GymSession, GymSet, LifeOSState, MuscleGroup, RoutineAppearance } from '../types';
+import { CustomGymBar, DayKey, Exercise, ExerciseEquipment, GymActiveTimer, GymSession, GymSet, LifeOSState, MuscleGroup, RoutineAppearance } from '../types';
 import { GymRestTimerBar } from './GymRestTimerBar';
 import { GymActivityCalendar } from './GymActivityCalendar';
 import { GymWorkoutLauncher } from './GymWorkoutLauncher';
@@ -25,6 +25,7 @@ import { useScreenWakeLock } from '../hooks/useScreenWakeLock';
 import { GymNoteSurface } from './GymNoteSurface';
 import { GYM_NOTE_PLACEMENTS_ENABLED } from '../lib/notePlacements';
 import { ActiveWorkoutView } from './ActiveWorkoutView';
+import { GymBarSelector } from './GymBarSelector';
 import { GymPlateCalculator } from './GymPlateCalculator';
 import { PersonalRecordsCard } from './PersonalRecordsCard';
 import { BodyCompositionCard } from './BodyCompositionCard';
@@ -88,6 +89,7 @@ import {
   isPerformedGymSession,
   previewExerciseHistoryPropagation,
   previewNormalizeGymHistory,
+  reorderGymRoutineTemplate,
   reorderGymSessionExercise,
   reorderGymTemplateExercise,
   applyGymRestTimerAdjustment,
@@ -102,7 +104,21 @@ import {
   updateGymSession,
   updateGymSessionSet,
 } from '../lib/gymFlows';
-import { normalizeAvailablePlates } from '../lib/gymPlates';
+import {
+  createCustomBar,
+  formatCustomBarOptionLabel,
+  normalizeAvailablePlates,
+  normalizeCustomBars,
+} from '../lib/gymPlates';
+import {
+  buildGymRestResume,
+  clearGymActiveResume,
+  loadGymActiveResume,
+  rehydrateTimerFromResume,
+  resolveGymActiveResumePosition,
+  saveGymActiveResume,
+  type GymActiveResumeState,
+} from '../lib/gymActiveResume';
 import { GymRestSettingsModal } from './GymRestSettingsModal';
 import { playSound } from '../lib/audio';
 import { triggerHaptic } from '../lib/haptics';
@@ -124,8 +140,9 @@ interface GimnasioViewProps {
   onUpdateState: (updater: (draft: LifeOSState) => void) => boolean;
   storageUserId: string | null;
   onOpenNote: (id: string) => void;
-  initialTab?: 'entrenar' | 'historial' | 'progresion';
+  initialTab?: 'entrenar' | 'rutinas' | 'historial' | 'progresion';
   initialEditingTemplateId?: string | null;
+  initialReorderingRoutines?: boolean;
 }
 
 const COMMON_EXERCISE_SUGGESTIONS = [
@@ -177,6 +194,7 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
   onOpenNote,
   initialTab = 'entrenar',
   initialEditingTemplateId = null,
+  initialReorderingRoutines = false,
 }) => {
   const privacy = usePrivacyMode();
   const todayContext = useMemo(() => state.dailyContext?.find(c => c.date === todayISO()), [state.dailyContext]);
@@ -207,27 +225,29 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
   const [editingTemplateId, setEditingTemplateId] = useState<string | null>(initialEditingTemplateId);
   const [openAppearanceTemplateId, setOpenAppearanceTemplateId] = useState<string | null>(null);
   const [reorderingTemplateId, setReorderingTemplateId] = useState<string | null>(null);
+  const [isReorderingRoutineList, setIsReorderingRoutineList] = useState(initialReorderingRoutines);
   const [openExerciseIconKey, setOpenExerciseIconKey] = useState<string | null>(null);
 
-  // Live Workout Mobile Navigation State
-  const [liveExIdx, setLiveExIdx] = useState<number>(() => {
+  // Live Workout Mobile Navigation State (restored by activeExerciseId from gymActiveResume)
+  const [liveCursor, setLiveCursor] = useState<{ exerciseIndex: number; setIndex: number }>(() => {
     const active = getActiveGymSession(state.gym);
-    if (!active || !active.exercises || active.exercises.length === 0) return 0;
-    const firstIncompleteIdx = active.exercises.findIndex((ex) =>
-      (ex.sets || []).some((s) => !s.completed)
-    );
-    return firstIncompleteIdx >= 0 ? firstIncompleteIdx : 0;
+    const resume = active ? loadGymActiveResume(active.id) : null;
+    return resolveGymActiveResumePosition(active, resume, state.gym.activeTimer);
   });
-  const [liveSetIdx, setLiveSetIdx] = useState<number>(() => {
-    const active = getActiveGymSession(state.gym);
-    if (!active || !active.exercises || active.exercises.length === 0) return 0;
-    const firstIncompleteIdx = active.exercises.findIndex((ex) =>
-      (ex.sets || []).some((s) => !s.completed)
-    );
-    const ex = active.exercises[firstIncompleteIdx >= 0 ? firstIncompleteIdx : 0];
-    const setIdx = ex?.sets?.findIndex((s) => !s.completed) ?? 0;
-    return setIdx >= 0 ? setIdx : 0;
-  });
+  const liveExIdx = liveCursor.exerciseIndex;
+  const liveSetIdx = liveCursor.setIndex;
+  const setLiveExIdx = useCallback((next: number | ((prev: number) => number)) => {
+    setLiveCursor((prev) => ({
+      ...prev,
+      exerciseIndex: typeof next === 'function' ? next(prev.exerciseIndex) : next,
+    }));
+  }, []);
+  const setLiveSetIdx = useCallback((next: number | ((prev: number) => number)) => {
+    setLiveCursor((prev) => ({
+      ...prev,
+      setIndex: typeof next === 'function' ? next(prev.setIndex) : next,
+    }));
+  }, []);
 
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [setCompletionMotion, setSetCompletionMotion] = useState<{
@@ -269,7 +289,7 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
         }
       }
     }
-  }, [state.gym, liveExIdx]);
+  }, [state.gym, liveExIdx, setLiveExIdx, setLiveSetIdx]);
 
   const handleRestTimerFinish = useCallback(() => {
     let completedTimer: GymActiveTimer | null = null;
@@ -384,6 +404,7 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
       return;
     }
     if (!saved || result?.status !== 'completed') return;
+    clearGymActiveResume(sessionId);
     showToast('Sesión anterior completada.', 'info');
   };
 
@@ -392,6 +413,7 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
       discardGymSession(draft.gym, sessionId, storageUserId);
     });
     if (!saved) return;
+    clearGymActiveResume(sessionId);
     showToast('Sesión descartada.', 'info');
   };
 
@@ -523,8 +545,24 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
       });
     });
     if (!saved) return;
-    setLiveExIdx(0);
-    setLiveSetIdx(0);
+    if (result?.created && result.session) {
+      setLiveCursor({ exerciseIndex: 0, setIndex: 0 });
+      saveGymActiveResume({
+        sessionId: result.session.id,
+        activeExerciseId: result.session.exercises[0]?.id || '',
+        activeExerciseIndex: 0,
+        activeSetIndex: 0,
+        rest: null,
+        updatedAt: Date.now(),
+      });
+    } else if (result?.session) {
+      const restored = resolveGymActiveResumePosition(
+        result.session,
+        loadGymActiveResume(result.session.id),
+        state.gym.activeTimer
+      );
+      setLiveCursor(restored);
+    }
     setActiveTab('entrenar');
     playSound('click');
     showToast(result?.created
@@ -557,6 +595,7 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
       return;
     }
     if (!saved || result?.status !== 'completed' || !sessionToFinish) return;
+    clearGymActiveResume(sessionId);
 
     const finishedSnapshot: GymSession = {
       ...sessionToFinish,
@@ -628,6 +667,7 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
       deleteGymSession(draft.gym, id, storageUserId);
     });
     if (!saved) return;
+    clearGymActiveResume(id);
     showToast('Sesión eliminada.', 'info');
   };
 
@@ -668,6 +708,53 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
       };
     });
   };
+
+  const handleAddCustomBar = useCallback((input: { weightKg: number; label: string }): CustomGymBar | undefined => {
+    const created = createCustomBar({
+      weightInput: input.weightKg,
+      label: input.label,
+      id: uid(),
+    });
+    if (!created.bar) return undefined;
+    let savedBar: CustomGymBar = created.bar;
+    const saved = onUpdateState((draft) => {
+      const currentSettings = getGymSettings(draft.gym);
+      const existing = currentSettings.customBars.find(
+        (b) => Math.abs(b.weightKg - created.bar!.weightKg) < 0.001
+          && b.label.trim().toLowerCase() === created.bar!.label.trim().toLowerCase()
+      );
+      if (existing) {
+        savedBar = existing;
+        return;
+      }
+      const nextBars = normalizeCustomBars([...currentSettings.customBars, created.bar!]);
+      draft.gym.settings = {
+        ...currentSettings,
+        customBars: nextBars,
+      };
+    });
+    if (!saved) return undefined;
+    showToast(`Barra guardada: ${formatCustomBarOptionLabel(savedBar)}`, 'success');
+    return savedBar;
+  }, [onUpdateState]);
+
+  const handleDeleteCustomBar = useCallback((barId: string) => {
+    let removed: CustomGymBar | undefined;
+    const saved = onUpdateState((draft) => {
+      const currentSettings = getGymSettings(draft.gym);
+      removed = currentSettings.customBars.find((b) => b.id === barId);
+      const nextBars = currentSettings.customBars.filter((b) => b.id !== barId);
+      const nextSettings: typeof draft.gym.settings = { ...currentSettings };
+      if (nextBars.length > 0) {
+        nextSettings.customBars = nextBars;
+      } else {
+        delete nextSettings.customBars;
+      }
+      draft.gym.settings = nextSettings;
+    });
+    if (!saved || !removed) return;
+    showToast(`Barra eliminada: ${formatCustomBarOptionLabel(removed)}`, 'info');
+  }, [onUpdateState]);
 
   const handleAddSet = (sessionId: string, exerciseIndex: number) => {
     onUpdateState((draft) => {
@@ -994,6 +1081,46 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
     });
   };
 
+  const handleReorderRoutineTemplate = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      onUpdateState((draft) => {
+        reorderGymRoutineTemplate(draft.gym, fromIndex, toIndex);
+      });
+    },
+    [onUpdateState]
+  );
+
+  const canReorderRoutineTemplates =
+    state.gym.routineTemplates.length >= 2 && editingTemplateId === null;
+  const activeReorderRoutineTemplates =
+    isReorderingRoutineList && canReorderRoutineTemplates;
+  const routineTemplateIds = useMemo(
+    () => state.gym.routineTemplates.map((tpl) => tpl.id),
+    [state.gym.routineTemplates]
+  );
+  const routineTemplatesReorder = usePointerVerticalReorder({
+    itemIds: routineTemplateIds,
+    disabled: !activeReorderRoutineTemplates,
+    onReorder: handleReorderRoutineTemplate,
+  });
+
+  useEffect(() => {
+    if (!canReorderRoutineTemplates && isReorderingRoutineList) {
+      setIsReorderingRoutineList(false);
+    }
+  }, [canReorderRoutineTemplates, isReorderingRoutineList]);
+
+  useEffect(() => {
+    if (!activeReorderRoutineTemplates) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !routineTemplatesReorder.isDragging) {
+        setIsReorderingRoutineList(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeReorderRoutineTemplates, routineTemplatesReorder.isDragging]);
+
   const handleDeleteExerciseFromTemplate = (templateId: string, exerciseIndex: number) => {
     let deleted = false;
     const saved = onUpdateState((draft) => {
@@ -1168,6 +1295,90 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
   const liveSets = liveCurrentEx?.sets || [];
   const liveSafeSetIdx = Math.max(0, Math.min(liveSetIdx, Math.max(0, liveSets.length - 1)));
   const liveCurrentSet = liveSets[liveSafeSetIdx];
+
+  // Exact session resume cursor + rest timer persistence across reloads & module switches
+  const lastActiveSessionIdRef = useRef<string | null>(activeWorkoutSession?.id ?? null);
+  const rehydratedTimerSessionRef = useRef<string | null>(null);
+  const latestResumeRecordRef = useRef<Omit<GymActiveResumeState, 'updatedAt'> | null>(null);
+
+  useEffect(() => {
+    if (!activeWorkoutSession) {
+      lastActiveSessionIdRef.current = null;
+      rehydratedTimerSessionRef.current = null;
+      latestResumeRecordRef.current = null;
+      clearGymActiveResume();
+      return;
+    }
+
+    if (lastActiveSessionIdRef.current !== activeWorkoutSession.id) {
+      lastActiveSessionIdRef.current = activeWorkoutSession.id;
+      const storedResume = loadGymActiveResume(activeWorkoutSession.id);
+      const pos = resolveGymActiveResumePosition(activeWorkoutSession, storedResume, state.gym.activeTimer);
+      setLiveCursor(pos);
+    }
+
+    if (rehydratedTimerSessionRef.current !== activeWorkoutSession.id) {
+      rehydratedTimerSessionRef.current = activeWorkoutSession.id;
+      if (!state.gym.activeTimer) {
+        const storedResume = loadGymActiveResume(activeWorkoutSession.id);
+        const restoredTimer = rehydrateTimerFromResume(storedResume?.rest, activeWorkoutSession);
+        if (restoredTimer) {
+          onUpdateState((draft) => {
+            if (!draft.gym.activeTimer) {
+              draft.gym.activeTimer = restoredTimer;
+            }
+          });
+        }
+      }
+    }
+  }, [activeWorkoutSession, state.gym.activeTimer, onUpdateState]);
+
+  const currentResumePayload: Omit<GymActiveResumeState, 'updatedAt'> | null = useMemo(() => {
+    if (!activeWorkoutSession) return null;
+    const matchingTimer =
+      state.gym.activeTimer && (!state.gym.activeTimer.sessionId || state.gym.activeTimer.sessionId === activeWorkoutSession.id)
+        ? state.gym.activeTimer
+        : null;
+    return {
+      sessionId: activeWorkoutSession.id,
+      activeExerciseId: liveCurrentEx?.id || '',
+      activeExerciseIndex: liveSafeExIdx,
+      activeSetIndex: liveSafeSetIdx,
+      rest: buildGymRestResume(matchingTimer, activeWorkoutSession),
+    };
+  }, [activeWorkoutSession, liveCurrentEx?.id, liveSafeExIdx, liveSafeSetIdx, state.gym.activeTimer]);
+
+  latestResumeRecordRef.current = currentResumePayload;
+
+  useEffect(() => {
+    if (!currentResumePayload) return;
+    // Avoid clobbering a stored resume record on the exact render before session switch restoration applies.
+    if (lastActiveSessionIdRef.current !== currentResumePayload.sessionId) return;
+    saveGymActiveResume({
+      ...currentResumePayload,
+      updatedAt: Date.now(),
+    });
+  }, [currentResumePayload]);
+
+  useEffect(() => {
+    const flushResume = () => {
+      const record = latestResumeRecordRef.current;
+      if (!record) return;
+      saveGymActiveResume({
+        ...record,
+        updatedAt: Date.now(),
+      });
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushResume();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', flushResume);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', flushResume);
+    };
+  }, []);
   const liveGhost = useMemo(
     () => liveCurrentEx
       ? getExerciseGhostValues(state.gym.sessions, {
@@ -1400,6 +1611,9 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
               previousSessionBest={livePreviousSessionBest}
               previousGhostSets={liveGhost?.sets || null}
               availablePlates={gymSettings.availablePlates}
+              customBars={gymSettings.customBars}
+              onAddCustomBar={handleAddCustomBar}
+              onDeleteCustomBar={handleDeleteCustomBar}
               configuredRestSeconds={liveConfiguredRestSeconds}
               hasOrderDiffFromTemplate={hasSessionOrderDiff}
               wakeLockStatus={wakeLockStatus}
@@ -1573,6 +1787,30 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap sm:justify-end">
+                    {canReorderRoutineTemplates && (
+                      <button
+                        type="button"
+                        onClick={() => setIsReorderingRoutineList((v) => !v)}
+                        data-gym-routines-reorder-toggle="true"
+                        aria-pressed={activeReorderRoutineTemplates}
+                        aria-label={activeReorderRoutineTemplates ? 'Terminar de reordenar' : 'Reordenar'}
+                        title={activeReorderRoutineTemplates ? 'Terminar de reordenar' : 'Reordenar'}
+                        className={`inline-flex min-h-11 shrink-0 items-center justify-center whitespace-nowrap rounded-xl border text-xs font-semibold transition-colors cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${
+                          activeReorderRoutineTemplates
+                            ? 'gap-1.5 px-3 border-[#4F46E5] bg-[#4F46E5]/10 text-[#4F46E5] dark:text-[#818CF8]'
+                            : 'w-11 border-[var(--border)] bg-[var(--card)] text-[var(--text-soft)] hover:border-[#4F46E5] hover:text-[var(--text)]'
+                        }`}
+                      >
+                        {activeReorderRoutineTemplates ? (
+                          <>
+                            <Check className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+                            <span>Listo</span>
+                          </>
+                        ) : (
+                          <ArrowUpDown className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                        )}
+                      </button>
+                    )}
                     {state.gym.routineTemplates.length > 0 && (
                       <button
                         type="button"
@@ -1641,7 +1879,7 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                       onStartFreeWorkout={() => handleStartWorkout(undefined)}
                     />
                   )}
-                  {state.gym.routineTemplates.map((t) => {
+                  {state.gym.routineTemplates.map((t, routineIdx) => {
                     const isEditing = editingTemplateId === t.id;
                     const isAppearanceOpen = isEditing && openAppearanceTemplateId === t.id;
                     const isReordering = isEditing && reorderingTemplateId === t.id;
@@ -1652,14 +1890,20 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                       t.appearance?.icon
                       && !ROUTINE_ICON_OPTIONS.some((option) => option.name === t.appearance?.icon)
                     );
+                    const routineItemProps = routineTemplatesReorder.getItemProps(routineIdx);
+                    const isDraggingRoutine = routineItemProps['data-dragging'] === 'true';
                     return (
                       <article
                         key={t.id}
+                        {...routineItemProps}
+                        data-gym-routine-card={t.id}
                         data-editing={isEditing || undefined}
-                        className={`overflow-visible rounded-2xl border bg-[var(--card)] shadow-[var(--card-shadow-subtle)] transition-colors ${
-                          isSelected
-                            ? 'border-[#4F46E5] ring-1 ring-inset ring-[#4F46E5]/25'
-                            : 'border-[var(--border)] hover:border-[var(--border-strong)]'
+                        className={`overflow-visible rounded-2xl border shadow-[var(--card-shadow-subtle)] transition-colors ${
+                          isDraggingRoutine
+                            ? 'bg-white dark:bg-[#0D111A] border-[#4F46E5] ring-2 ring-[#4F46E5]/50 shadow-xl z-20'
+                            : isSelected
+                            ? 'bg-[var(--card)] border-[#4F46E5] ring-1 ring-inset ring-[#4F46E5]/25'
+                            : 'bg-[var(--card)] border-[var(--border)] hover:border-[var(--border-strong)]'
                         }`}
                       >
                         <div className="flex min-w-0 flex-wrap items-center gap-1.5 p-2.5 sm:flex-nowrap sm:gap-3 sm:px-4 sm:py-3">
@@ -1706,35 +1950,46 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                               </div>
                             </div>
                           ) : (
-                            <button
-                              type="button"
-                              aria-pressed={isSelected}
-                              aria-label={`${isEmpty ? 'Rutina sin ejercicios' : 'Seleccionar rutina'}: ${t.name}`}
-                              disabled={isEmpty}
-                              onClick={() => handleSelectRoutine(t.id)}
-                              className={`flex min-h-14 min-w-0 flex-1 basis-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 sm:basis-auto ${isEmpty ? 'cursor-not-allowed opacity-75' : 'hover:bg-[var(--surface-muted)] cursor-pointer'} ${isSelected ? 'bg-[#4F46E5]/8' : ''}`}
-                            >
-                              <RoutineIdentityMark exercises={t.exercises} name={t.name} appearance={t.appearance} compact />
-                              <span className="min-w-0 flex-1">
-                                <span className="block break-words text-sm font-bold text-[var(--text)] sm:text-base">{t.name}</span>
-                                <span className="mt-0.5 block text-xs leading-4 text-[var(--text-soft)]">
-                                  {isEmpty ? (
-                                    <>
-                                      Sin ejercicios{' '}
-                                      <span aria-hidden="true" className="inline-block px-0.5 text-[var(--text-faint)]">·</span>{' '}
-                                      Editá para empezar
-                                    </>
-                                  ) : (
-                                    <>
-                                      {t.exercises.length} ejercicio{t.exercises.length === 1 ? '' : 's'}{' '}
-                                      <span aria-hidden="true" className="inline-block px-0.5 text-[var(--text-faint)]">·</span>{' '}
-                                      {t.days?.length ? t.days.map((day) => DAY_LABELS[day]).join(', ') : 'Sin días asignados'}
-                                    </>
-                                  )}
+                            <div className="flex min-w-0 flex-1 basis-full items-center gap-1 sm:basis-auto">
+                              {activeReorderRoutineTemplates && (
+                                <button
+                                  {...routineTemplatesReorder.getHandleProps(routineIdx, t.name)}
+                                  data-gym-routine-handle="true"
+                                  className="-ml-1 flex h-11 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--text-soft)] hover:text-[var(--text)] cursor-grab active:cursor-grabbing outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                                >
+                                  <GripVertical className="h-4 w-4" aria-hidden="true" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                aria-pressed={isSelected}
+                                aria-label={`${isEmpty ? 'Rutina sin ejercicios' : 'Seleccionar rutina'}: ${t.name}`}
+                                disabled={isEmpty}
+                                onClick={() => handleSelectRoutine(t.id)}
+                                className={`flex min-h-14 min-w-0 flex-1 items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${isEmpty ? 'cursor-not-allowed opacity-75' : 'hover:bg-[var(--surface-muted)] cursor-pointer'} ${isSelected ? 'bg-[#4F46E5]/8' : ''}`}
+                              >
+                                <RoutineIdentityMark exercises={t.exercises} name={t.name} appearance={t.appearance} compact />
+                                <span className="min-w-0 flex-1">
+                                  <span className="block break-words text-sm font-bold text-[var(--text)] sm:text-base">{t.name}</span>
+                                  <span className="mt-0.5 block text-xs leading-4 text-[var(--text-soft)]">
+                                    {isEmpty ? (
+                                      <>
+                                        Sin ejercicios{' '}
+                                        <span aria-hidden="true" className="inline-block px-0.5 text-[var(--text-faint)]">·</span>{' '}
+                                        Editá para empezar
+                                      </>
+                                    ) : (
+                                      <>
+                                        {t.exercises.length} ejercicio{t.exercises.length === 1 ? '' : 's'}{' '}
+                                        <span aria-hidden="true" className="inline-block px-0.5 text-[var(--text-faint)]">·</span>{' '}
+                                        {t.days?.length ? t.days.map((day) => DAY_LABELS[day]).join(', ') : 'Sin días asignados'}
+                                      </>
+                                    )}
+                                  </span>
                                 </span>
-                              </span>
-                              {isSelected && <span className="shrink-0 rounded-full bg-[#4F46E5]/12 px-2 py-0.5 text-[11px] font-bold text-[#4F46E5] dark:text-[#818CF8]">Elegida</span>}
-                            </button>
+                                {isSelected && <span className="shrink-0 rounded-full bg-[#4F46E5]/12 px-2 py-0.5 text-[11px] font-bold text-[#4F46E5] dark:text-[#818CF8]">Elegida</span>}
+                              </button>
+                            </div>
                           )}
                           <div className="ml-auto flex shrink-0 items-center gap-1.5">
                             {!isEmpty && <button
@@ -1927,6 +2182,9 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                                 templateId={t.id}
                                 exercises={t.exercises}
                                 defaultRestSeconds={gymSettings.restBetweenSetsSeconds}
+                                customBars={gymSettings.customBars}
+                                onAddCustomBar={handleAddCustomBar}
+                                onDeleteCustomBar={handleDeleteCustomBar}
                                 isReordering={isReordering}
                                 onToggleReordering={() => setReorderingTemplateId((prev) => (prev === t.id ? null : t.id))}
                                 openExerciseIconKey={openExerciseIconKey}
@@ -1939,6 +2197,9 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                             )}
 
                             <TemplateAddExerciseForm
+                              customBars={gymSettings.customBars}
+                              onAddCustomBar={handleAddCustomBar}
+                              onDeleteCustomBar={handleDeleteCustomBar}
                               onAdd={(name, muscle, equipment, barWeight, icon) =>
                                 handleAddExerciseToTemplate(t.id, name, muscle, equipment, barWeight, icon)
                               }
@@ -2058,6 +2319,9 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                       initiallyExpanded={session.id === calendarHistorySessionId}
                       session={session}
                       allSessions={allVisibleGymSessions}
+                      customBars={gymSettings.customBars}
+                      onAddCustomBar={handleAddCustomBar}
+                      onDeleteCustomBar={handleDeleteCustomBar}
                       onFinishWorkout={() => handleFinishWorkout(session.id)}
                       onDeleteSession={() => handleDeleteSession(session.id)}
                       onEditSessionDate={(d) => handleEditSessionDate(session.id, d)}
@@ -2127,6 +2391,9 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
                         initiallyExpanded={session.id === calendarHistorySessionId}
                         session={session}
                         allSessions={allVisibleGymSessions}
+                        customBars={gymSettings.customBars}
+                        onAddCustomBar={handleAddCustomBar}
+                        onDeleteCustomBar={handleDeleteCustomBar}
                         onFinishWorkout={() => handleFinishWorkout(session.id)}
                         onDeleteSession={() => handleDeleteSession(session.id)}
                         onEditSessionDate={(d) => handleEditSessionDate(session.id, d)}
@@ -2445,19 +2712,22 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
           initialBarWeight={calculatorTarget.barWeight}
           availablePlates={gymSettings.availablePlates}
           onChangeAvailablePlates={handleChangeAvailablePlates}
+          customBars={gymSettings.customBars}
+          onAddCustomBar={handleAddCustomBar}
+          onDeleteCustomBar={handleDeleteCustomBar}
           onClose={() => setCalculatorTarget(null)}
           onApplyWeight={(totalW, barW) => {
-            handleUpdateSet(
-              calculatorTarget.sessionId,
-              calculatorTarget.exerciseIndex,
-              calculatorTarget.setIndex,
-              { weight: totalW }
-            );
-            handleUpdateExerciseBar(
-              calculatorTarget.sessionId,
-              calculatorTarget.exerciseIndex,
-              barW
-            );
+            onUpdateState((draft) => {
+              const s = draft.gym.sessions.find((x) => x.id === calculatorTarget.sessionId);
+              const ex = s?.exercises[calculatorTarget.exerciseIndex];
+              const target = { exerciseId: ex?.id, exerciseIndex: calculatorTarget.exerciseIndex };
+              updateGymSessionSet(draft.gym, calculatorTarget.sessionId, target, calculatorTarget.setIndex, {
+                weight: totalW,
+              });
+              updateGymSessionExercise(draft.gym, calculatorTarget.sessionId, target, {
+                barWeight: barW,
+              });
+            });
           }}
         />
       )}
@@ -2501,6 +2771,9 @@ export const GimnasioView: React.FC<GimnasioViewProps> = ({
 };
 
 interface TemplateAddExerciseFormProps {
+  customBars?: readonly CustomGymBar[];
+  onAddCustomBar?: (input: { weightKg: number; label: string }) => CustomGymBar | void;
+  onDeleteCustomBar?: (barId: string) => void;
   onAdd: (
     name: string,
     muscleGroup: MuscleGroup,
@@ -2514,6 +2787,9 @@ interface RoutineExercisesEditorListProps {
   templateId: string;
   exercises: Exercise[];
   defaultRestSeconds: number;
+  customBars?: readonly CustomGymBar[];
+  onAddCustomBar?: (input: { weightKg: number; label: string }) => CustomGymBar | void;
+  onDeleteCustomBar?: (barId: string) => void;
   isReordering: boolean;
   onToggleReordering: () => void;
   openExerciseIconKey: string | null;
@@ -2531,6 +2807,9 @@ const RoutineExercisesEditorList: React.FC<RoutineExercisesEditorListProps> = ({
   templateId,
   exercises,
   defaultRestSeconds,
+  customBars,
+  onAddCustomBar,
+  onDeleteCustomBar,
   isReordering,
   onToggleReordering,
   openExerciseIconKey,
@@ -2546,6 +2825,17 @@ const RoutineExercisesEditorList: React.FC<RoutineExercisesEditorListProps> = ({
     onReorder,
   });
 
+  useEffect(() => {
+    if (!isReordering) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !reorder.isDragging) {
+        onToggleReordering();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isReordering, reorder.isDragging, onToggleReordering]);
+
   return (
     <div className="space-y-2.5" data-routine-reorder-mode={isReordering ? 'true' : 'false'}>
       <div className="flex items-center justify-between gap-2 px-0.5">
@@ -2557,22 +2847,24 @@ const RoutineExercisesEditorList: React.FC<RoutineExercisesEditorListProps> = ({
             type="button"
             onClick={onToggleReordering}
             aria-pressed={isReordering}
+            aria-label={isReordering ? 'Terminar de reordenar' : 'Reordenar'}
+            title={isReordering ? 'Terminar de reordenar' : 'Reordenar'}
             data-routine-reorder-toggle="true"
-            className={`inline-flex min-h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-colors cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${
+            className={`inline-flex min-h-10 items-center justify-center rounded-xl border text-xs font-semibold transition-colors cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${
               isReordering
-                ? 'border-[#4F46E5] bg-[#4F46E5] text-white shadow-2xs'
-                : 'border-[var(--border)] bg-[var(--card)] text-[var(--text-soft)] hover:border-[#4F46E5]/50 hover:text-[var(--text)]'
+                ? 'gap-1.5 px-3 border-[#4F46E5] bg-[#4F46E5]/10 text-[#4F46E5] dark:text-[#818CF8]'
+                : 'w-10 border-[var(--border)] bg-[var(--card)] text-[var(--text-soft)] hover:border-[#4F46E5]/50 hover:text-[var(--text)]'
             }`}
           >
             {isReordering ? (
               <>
-                <AppIcon name="check" className="h-3.5 w-3.5" />
+                <Check className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
                 <span>Listo</span>
               </>
             ) : (
               <>
-                <ArrowUpDown className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Reordenar</span>
+                <ArrowUpDown className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                <span className="sr-only">Reordenar</span>
               </>
             )}
           </button>
@@ -2599,10 +2891,10 @@ const RoutineExercisesEditorList: React.FC<RoutineExercisesEditorListProps> = ({
                 key={ex.id || exIdx}
                 {...itemProps}
                 {...reorder.getCompactRowDragProps(exIdx)}
-                className={`relative flex min-h-12 items-center gap-2 rounded-xl border bg-[var(--card)] pr-2.5 pl-0.5 py-1 select-none md:cursor-grab md:active:cursor-grabbing ${
+                className={`relative flex min-h-12 items-center gap-2 rounded-xl border pr-2.5 pl-0.5 py-1 select-none md:cursor-grab md:active:cursor-grabbing ${
                   isDraggingRow
-                    ? 'border-[#4F46E5]/70 ring-1 ring-[#4F46E5]/30 shadow-xl z-30'
-                    : 'border-[var(--border)] hover:border-[var(--border-strong)]'
+                    ? 'bg-white dark:bg-[#0D111A] border-[#4F46E5] ring-2 ring-[#4F46E5]/40 shadow-xl z-20'
+                    : 'bg-[var(--card)] border-[var(--border)] hover:border-[var(--border-strong)]'
                 }`}
               >
                 <button
@@ -2653,17 +2945,21 @@ const RoutineExercisesEditorList: React.FC<RoutineExercisesEditorListProps> = ({
               <section
                 key={ex.id || exIdx}
                 {...itemProps}
-                className={`relative rounded-2xl bg-[var(--card)] p-3 shadow-xs sm:p-4 ${
+                className={`group relative rounded-2xl p-3 shadow-xs sm:p-4 ${
                   isDraggingCard
-                    ? 'ring-2 ring-[#4F46E5]/70 shadow-xl z-30'
-                    : 'ring-1 ring-inset ring-[var(--border)]'
+                    ? 'bg-white dark:bg-[#0D111A] ring-2 ring-[#4F46E5]/70 shadow-xl z-20'
+                    : 'bg-[var(--card)] ring-1 ring-inset ring-[var(--border)]'
                 }`}
               >
                 <div className="flex items-center gap-2">
                   {exercises.length > 1 && (
                     <button
                       {...reorder.getHandleProps(exIdx, ex.name)}
-                      className="-ml-1 flex h-11 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-soft)] hover:text-[var(--text)] cursor-grab active:cursor-grabbing outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                      className={`-ml-1 h-11 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-soft)] hover:text-[var(--text)] cursor-grab active:cursor-grabbing transition-opacity outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${
+                        isDraggingCard
+                          ? 'flex opacity-100'
+                          : 'hidden sm:flex sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus-visible:opacity-100'
+                      }`}
                     >
                       <GripVertical className="h-4 w-4" aria-hidden="true" />
                     </button>
@@ -2850,8 +3146,8 @@ const RoutineExercisesEditorList: React.FC<RoutineExercisesEditorListProps> = ({
                 </div>
 
                 {/* Compact Footer Controls */}
-                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2" data-exercise-footer-controls="true">
-                  <div className="flex flex-wrap items-center gap-1.5">
+                <div className="mt-2.5 flex min-w-0 flex-wrap items-center justify-between gap-2" data-exercise-footer-controls="true">
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                     <select
                       aria-label={`Equipamiento de ${ex.name}`}
                       value={exEq}
@@ -2860,7 +3156,7 @@ const RoutineExercisesEditorList: React.FC<RoutineExercisesEditorListProps> = ({
                         const bw = eq === 'barra' ? 20 : 0;
                         onUpdateExercise(exIdx, { equipment: eq, barWeight: bw });
                       }}
-                      className="celestian-clean-field min-h-11 w-auto rounded-xl border border-transparent bg-[var(--surface-muted)] px-3 text-sm font-semibold text-[var(--text)] cursor-pointer"
+                      className="celestian-clean-field min-h-11 w-auto max-w-full rounded-xl border border-transparent bg-[var(--surface-muted)] px-3 text-sm font-semibold text-[var(--text)] cursor-pointer"
                     >
                       <option value="barra">Barra</option>
                       <option value="mancuerna">Mancuerna</option>
@@ -2870,18 +3166,17 @@ const RoutineExercisesEditorList: React.FC<RoutineExercisesEditorListProps> = ({
                     </select>
 
                     {exEq === 'barra' && (
-                      <select
-                        aria-label={`Peso de barra de ${ex.name}`}
-                        value={ex.barWeight ?? 20}
-                        onChange={(e) =>
-                          onUpdateExercise(exIdx, { barWeight: Number(e.target.value) })
-                        }
-                        className="celestian-clean-field min-h-11 w-auto rounded-xl border border-transparent bg-[var(--surface-muted)] px-3 text-sm font-semibold tabular-nums text-[var(--text)] cursor-pointer"
-                      >
-                        <option value={20}>20 kg</option>
-                        <option value={15}>15 kg</option>
-                        <option value={10}>10 kg</option>
-                      </select>
+                      <div className="min-w-0 max-w-full">
+                        <GymBarSelector
+                          value={ex.barWeight ?? 20}
+                          customBars={customBars}
+                          onChange={(nextBar) => onUpdateExercise(exIdx, { barWeight: nextBar })}
+                          onAddCustomBar={onAddCustomBar}
+                          onDeleteCustomBar={onDeleteCustomBar}
+                          ariaLabel={`Peso de barra de ${ex.name}`}
+                          selectClassName="celestian-clean-field min-h-11 w-full max-w-[220px] sm:max-w-[260px] rounded-xl border border-transparent bg-[var(--surface-muted)] px-3 text-sm font-semibold tabular-nums text-[var(--text)] cursor-pointer"
+                        />
+                      </div>
                     )}
                   </div>
 
@@ -2904,7 +3199,12 @@ const RoutineExercisesEditorList: React.FC<RoutineExercisesEditorListProps> = ({
   );
 };
 
-const TemplateAddExerciseForm: React.FC<TemplateAddExerciseFormProps> = ({ onAdd }) => {
+const TemplateAddExerciseForm: React.FC<TemplateAddExerciseFormProps> = ({
+  customBars,
+  onAddCustomBar,
+  onDeleteCustomBar,
+  onAdd,
+}) => {
   const [name, setName] = useState('');
   const [muscleGroup, setMuscleGroup] = useState<MuscleGroup>('Pecho');
   const [equipment, setEquipment] = useState<ExerciseEquipment>('barra');
@@ -3078,18 +3378,18 @@ const TemplateAddExerciseForm: React.FC<TemplateAddExerciseFormProps> = ({ onAdd
 
       {equipment === 'barra' && (
         <div className="min-w-0">
-          <label className="mb-1.5 block text-xs font-medium text-[var(--text-soft)]">
+          <span className="mb-1.5 block text-xs font-medium text-[var(--text-soft)]">
             Barra
-          </label>
-          <select
+          </span>
+          <GymBarSelector
             value={barWeight}
-            onChange={(e) => setBarWeight(Number(e.target.value))}
-            className="min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3 text-sm font-semibold text-[var(--text)]"
-          >
-            <option value={20}>20 kg (Olímpica)</option>
-            <option value={15}>15 kg (Técnica)</option>
-            <option value={10}>10 kg (W / EZ)</option>
-          </select>
+            customBars={customBars}
+            onChange={setBarWeight}
+            onAddCustomBar={onAddCustomBar}
+            onDeleteCustomBar={onDeleteCustomBar}
+            ariaLabel="Barra del ejercicio de la rutina"
+            selectClassName="celestian-clean-field min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3 text-sm font-semibold text-[var(--text)]"
+          />
         </div>
       )}
 
@@ -3106,6 +3406,9 @@ const TemplateAddExerciseForm: React.FC<TemplateAddExerciseFormProps> = ({ onAdd
 interface WorkoutSessionCardProps {
   session: GymSession;
   allSessions: GymSession[];
+  customBars?: readonly CustomGymBar[];
+  onAddCustomBar?: (input: { weightKg: number; label: string }) => CustomGymBar | void;
+  onDeleteCustomBar?: (barId: string) => void;
   onFinishWorkout: () => void;
   onDeleteSession: () => void;
   onEditSessionDate: (date: string) => void;
@@ -3147,6 +3450,9 @@ interface WorkoutSessionCardProps {
 const WorkoutSessionCard: React.FC<WorkoutSessionCardProps> = ({
   session,
   allSessions,
+  customBars,
+  onAddCustomBar,
+  onDeleteCustomBar,
   onFinishWorkout,
   onDeleteSession,
   onEditSessionDate,
@@ -3396,15 +3702,16 @@ const WorkoutSessionCard: React.FC<WorkoutSessionCardProps> = ({
                     {currentEquipment === 'barra' && (
                       <div className="flex items-center gap-1 text-[11px] text-[var(--text-soft)]">
                         <span>Barra:</span>
-                        <select
+                        <GymBarSelector
                           value={currentBarWeight}
-                          onChange={(e) => onUpdateExerciseBar(exIdx, Number(e.target.value))}
-                          className="bg-[var(--card)] border border-[var(--border)] rounded-md px-1.5 py-0.5 text-xs tabular-nums font-bold cursor-pointer text-[var(--text)]"
-                        >
-                          <option value={20}>20 kg (Olímpica)</option>
-                          <option value={15}>15 kg (Técnica)</option>
-                          <option value={10}>10 kg (W / EZ)</option>
-                        </select>
+                          customBars={customBars}
+                          onChange={(nextBar) => onUpdateExerciseBar(exIdx, nextBar)}
+                          onAddCustomBar={onAddCustomBar}
+                          onDeleteCustomBar={onDeleteCustomBar}
+                          ariaLabel={`Barra de ${exercise.name}`}
+                          selectClassName="bg-[var(--card)] border border-[var(--border)] rounded-md px-1.5 py-0.5 text-xs tabular-nums font-bold cursor-pointer text-[var(--text)]"
+                          compact
+                        />
                       </div>
                     )}
 
@@ -3873,18 +4180,19 @@ const WorkoutSessionCard: React.FC<WorkoutSessionCardProps> = ({
 
         {newExEquipment === 'barra' && (
           <div>
-            <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-faint)] mb-1">
+            <span className="block text-[10px] font-bold uppercase tracking-wider text-[var(--text-faint)] mb-1">
               Barra
-            </label>
-            <select
+            </span>
+            <GymBarSelector
               value={newExBar}
-              onChange={(e) => setNewExBar(Number(e.target.value))}
-              className="px-2 py-1.5 text-xs font-semibold rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)] text-[var(--text)] cursor-pointer"
-            >
-              <option value={20}>20 kg</option>
-              <option value={15}>15 kg</option>
-              <option value={10}>10 kg</option>
-            </select>
+              customBars={customBars}
+              onChange={setNewExBar}
+              onAddCustomBar={onAddCustomBar}
+              onDeleteCustomBar={onDeleteCustomBar}
+              ariaLabel="Barra del nuevo ejercicio"
+              selectClassName="px-2 py-1.5 text-xs font-semibold rounded-lg bg-[var(--bg-elevated)] border border-[var(--border)] text-[var(--text)] cursor-pointer"
+              compact
+            />
           </div>
         )}
 

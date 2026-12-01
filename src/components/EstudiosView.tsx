@@ -1,15 +1,16 @@
 import { getStudyWorkspace } from '../lib/studyWorkspace';
 import React, { useState, useEffect, useMemo } from 'react';
-import { GraduationCap, Play, Plus } from 'lucide-react';
+import { ArrowUpDown, Check, GraduationCap, GripVertical, Play, Plus } from 'lucide-react';
 import { showToast } from '../lib/toast';
 import { requestConfirm } from '../lib/confirmDialog';
-import type { LifeOSState, Exam, Subject, StudyLog, StudyProgramKind, StudySessionPhase } from '../types';
+import type { LifeOSState, Exam, Subject, StudyLog, StudyProgramKind, StudySessionPhase, StudyTopic } from '../types';
 import { FocusTimer } from './FocusTimer';
 import { PageHeader } from './PageHeader';
 import { AppIcon } from './AppIcon';
 import { StudyPracticeSection } from './StudyPracticeSection';
 import { SurfaceCard } from './ui/SurfacePrimitives';
 import { CompletionCheck } from './ui/CompletionCheck';
+import { usePointerVerticalReorder } from '../hooks/usePointerVerticalReorder';
 import { playSound } from '../lib/audio';
 import {
   todayISO,
@@ -59,6 +60,9 @@ import {
   addSubjectTopic,
   toggleSubjectTopic,
   deleteSubjectTopic,
+  reorderStudySubjects,
+  reorderSubjectTopics,
+  reorderExamTopics,
   addExamTopic,
   toggleExamTopic,
   deleteExamTopic,
@@ -66,6 +70,146 @@ import {
   type PomodoroSessionConfig,
 } from '../lib/studyFlows';
 import { focusTargetElement } from '../lib/navigationFocus';
+
+interface StudyTopicsReorderListProps {
+  topics: StudyTopic[];
+  showPracticeStats?: boolean;
+  onToggle: (topicId: string) => void;
+  onDelete: (topicId: string) => void;
+  onReorder: (fromIndex: number, toIndex: number) => void;
+}
+
+const StudyTopicsReorderList: React.FC<StudyTopicsReorderListProps> = ({
+  topics,
+  showPracticeStats = false,
+  onToggle,
+  onDelete,
+  onReorder,
+}) => {
+  const canReorder = topics.length >= 2;
+  const [isReorderingTopics, setIsReorderingTopics] = useState(false);
+  const activeReorder = isReorderingTopics && canReorder;
+  const reorder = usePointerVerticalReorder({
+    itemIds: topics.map((t) => t.id),
+    disabled: !activeReorder,
+    onReorder,
+  });
+
+  useEffect(() => {
+    if (!canReorder && isReorderingTopics) {
+      setIsReorderingTopics(false);
+    }
+  }, [canReorder, isReorderingTopics]);
+
+  useEffect(() => {
+    if (!activeReorder) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !reorder.isDragging) {
+        setIsReorderingTopics(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeReorder, reorder.isDragging]);
+
+  return (
+    <div className="space-y-1.5">
+      {canReorder && (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setIsReorderingTopics((prev) => !prev)}
+            data-study-topics-reorder-toggle="true"
+            aria-pressed={activeReorder}
+            aria-label={activeReorder ? 'Terminar de reordenar' : 'Reordenar'}
+            title={activeReorder ? 'Terminar de reordenar' : 'Reordenar'}
+            className={`inline-flex items-center justify-center rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${
+              activeReorder
+                ? 'gap-1 px-2 py-1 border-[#4F46E5] bg-[#4F46E5]/10 text-[#4F46E5] dark:text-[#818CF8]'
+                : 'h-7 w-7 border-[var(--border)] text-[var(--text-soft)] hover:border-[#4F46E5] hover:text-[var(--text)]'
+            }`}
+          >
+            {activeReorder ? (
+              <>
+                <Check className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+                <span>Listo</span>
+              </>
+            ) : (
+              <ArrowUpDown className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+            )}
+          </button>
+        </div>
+      )}
+      <ul data-study-topics-list="true" className="space-y-1">
+        {topics.map((topic, idx) => {
+          const itemProps = reorder.getItemProps(idx);
+          const isDragging = itemProps['data-dragging'] === 'true';
+          return (
+            <li
+              key={topic.id}
+              {...itemProps}
+              data-study-topic-id={topic.id}
+              className={`flex items-center justify-between gap-2 py-1 px-1.5 rounded-lg ${
+                isDragging
+                  ? 'bg-white dark:bg-[#0D111A] ring-2 ring-[#4F46E5]/70 shadow-xl z-20'
+                  : 'hover:bg-[var(--surface-muted)]/60'
+              }`}
+            >
+              {activeReorder && (
+                <button
+                  {...reorder.getHandleProps(idx, topic.title)}
+                  data-study-topic-handle="true"
+                  className="-ml-1 flex h-8 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-faint)] hover:text-[var(--text)] cursor-grab active:cursor-grabbing outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                >
+                  <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onToggle(topic.id)}
+                aria-pressed={topic.done}
+                className="group flex items-center gap-2 min-w-0 flex-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4F46E5] cursor-pointer"
+              >
+                {showPracticeStats ? (
+                  <>
+                    <CompletionCheck checked={topic.done} size="sm" />
+                    <span className="min-w-0 flex-1">
+                      <span className={`block text-xs break-words ${topic.done ? 'line-through text-[var(--text-faint)]' : 'text-[var(--text)]'}`}>
+                        {topic.title}
+                      </span>
+                      {topic.practice && topic.practice.attempts > 0 && (
+                        <span className="block text-[10px] text-[var(--text-soft)] tabular-nums mt-0.5">
+                          {topic.practice.attempts} {topic.practice.attempts === 1 ? 'repaso' : 'repasos'} · {topic.practice.correct} aciertos
+                          {topic.practice.bestScore !== undefined ? ` · mejor ${topic.practice.bestScore}%` : ''}
+                          {topic.practice.lastPracticedAt ? ` · último ${fmtDate(localISODate(new Date(topic.practice.lastPracticedAt)))}` : ''}
+                        </span>
+                      )}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <CompletionCheck checked={topic.done} size="sm" />
+                    <span className={`text-xs break-words ${topic.done ? 'line-through text-[var(--text-faint)]' : 'text-[var(--text)]'}`}>
+                      {topic.title}
+                    </span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => onDelete(topic.id)}
+                className="p-1 rounded text-[var(--text-faint)] hover:text-red-500 cursor-pointer"
+                aria-label={`Quitar tema ${topic.title}`}
+              >
+                <AppIcon name="x" className="h-3 w-3" />
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+};
 
 interface EstudiosViewProps {
   state: LifeOSState;
@@ -75,6 +219,7 @@ interface EstudiosViewProps {
   initialTab?: 'overview' | 'practice';
   onOpenNote?: (id: string) => void;
   onOpenAgenda?: () => void;
+  initialReorderingSubjects?: boolean;
 }
 
 export const EstudiosView: React.FC<EstudiosViewProps> = ({
@@ -85,6 +230,7 @@ export const EstudiosView: React.FC<EstudiosViewProps> = ({
   initialTab,
   onOpenNote,
   onOpenAgenda,
+  initialReorderingSubjects = false,
 }) => {
   const programs = useMemo(() => state.study?.programs || [], [state.study?.programs]);
   const subjects = useMemo(() => state.study?.subjects || [], [state.study?.subjects]);
@@ -442,6 +588,55 @@ export const EstudiosView: React.FC<EstudiosViewProps> = ({
           }
         });
       },
+    });
+  };
+
+  const [isReorderingSubjects, setIsReorderingSubjects] = useState(initialReorderingSubjects);
+  const isSubjectsFilterHidingItems =
+    selectedProgramFilter !== null && scopedSubjects.length < subjects.length;
+  const canReorderSubjects = scopedSubjects.length >= 2 && !isSubjectsFilterHidingItems;
+  const activeReorderSubjects = isReorderingSubjects && canReorderSubjects;
+  const scopedSubjectIds = useMemo(
+    () => scopedSubjects.map((s) => s.id),
+    [scopedSubjects]
+  );
+
+  const subjectsReorder = usePointerVerticalReorder({
+    itemIds: scopedSubjectIds,
+    disabled: !activeReorderSubjects,
+    onReorder: (fromIndex, toIndex) => {
+      saveStudyChange((draft) => {
+        reorderStudySubjects(draft, scopedSubjectIds, fromIndex, toIndex);
+      });
+    },
+  });
+
+  useEffect(() => {
+    if (!canReorderSubjects && isReorderingSubjects) {
+      setIsReorderingSubjects(false);
+    }
+  }, [canReorderSubjects, isReorderingSubjects]);
+
+  useEffect(() => {
+    if (!activeReorderSubjects) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !subjectsReorder.isDragging) {
+        setIsReorderingSubjects(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeReorderSubjects, subjectsReorder.isDragging]);
+
+  const handleReorderSubjectTopics = (subjectId: string, fromIndex: number, toIndex: number) => {
+    saveStudyChange((draft) => {
+      reorderSubjectTopics(draft, subjectId, fromIndex, toIndex);
+    });
+  };
+
+  const handleReorderExamTopics = (examId: string, fromIndex: number, toIndex: number) => {
+    saveStudyChange((draft) => {
+      reorderExamTopics(draft, examId, fromIndex, toIndex);
     });
   };
 
@@ -1337,6 +1532,30 @@ export const EstudiosView: React.FC<EstudiosViewProps> = ({
               </h2>
             </div>
             <div className="flex items-center gap-1.5">
+              {canReorderSubjects && (
+                <button
+                  type="button"
+                  onClick={() => setIsReorderingSubjects((prev) => !prev)}
+                  data-study-subjects-reorder-toggle="true"
+                  aria-pressed={activeReorderSubjects}
+                  aria-label={activeReorderSubjects ? 'Terminar de reordenar' : 'Reordenar'}
+                  title={activeReorderSubjects ? 'Terminar de reordenar' : 'Reordenar'}
+                  className={`inline-flex min-h-11 items-center justify-center rounded-xl border text-xs font-semibold transition cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${
+                    activeReorderSubjects
+                      ? 'gap-1.5 px-3 border-[#4F46E5] bg-[#4F46E5]/10 text-[#4F46E5] dark:text-[#818CF8]'
+                      : 'w-11 border-[var(--border)] text-[var(--text-soft)] hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-400'
+                  }`}
+                >
+                  {activeReorderSubjects ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+                      <span>Listo</span>
+                    </>
+                  ) : (
+                    <ArrowUpDown className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                  )}
+                </button>
+              )}
               {programs.length === 0 && (
                 <button
                   type="button"
@@ -1393,67 +1612,84 @@ export const EstudiosView: React.FC<EstudiosViewProps> = ({
           )}
 
           {/* Lista de materias */}
-          <div className="divide-y divide-[var(--border)]/60">
+          <div data-study-subjects-list="true" className="divide-y divide-[var(--border)]/60">
             {scopedSubjects.length === 0 ? (
               <p className="text-center py-6 text-xs text-[var(--text-faint)]">
                 {selectedProgramFilter ? 'Sin materias en este programa.' : 'Sin materias registradas aún.'}
               </p>
             ) : (
-              scopedSubjects.map((s) => {
+              scopedSubjects.map((s, subjectIdx) => {
                 const stats = getSubjectStats(s.id, state);
                 const isSelected = selectedSubjectFilter === s.id;
                 const topicsOpen = expandedSubjectTopicsId === s.id;
                 const subjectTopics = s.topics || [];
                 const programName = s.programId ? programNameById.get(s.programId) : undefined;
+                const subjectItemProps = subjectsReorder.getItemProps(subjectIdx);
+                const isDraggingSubject = subjectItemProps['data-dragging'] === 'true';
                 return (
                   <div
                     key={s.id}
+                    {...subjectItemProps}
+                    data-study-subject-id={s.id}
                     className={`py-3 text-xs rounded-xl px-2.5 transition-colors space-y-2 ${
-                      isSelected
+                      isDraggingSubject
+                        ? 'bg-white dark:bg-[#0D111A] ring-2 ring-[#4F46E5]/70 shadow-xl z-20'
+                        : isSelected
                         ? 'bg-[#4F46E5]/10 dark:bg-[#4F46E5]/18 ring-1 ring-inset ring-[#4F46E5]/35 dark:ring-[#818CF8]/35'
                         : 'hover:bg-[var(--surface-muted)]/50'
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedSubjectFilter(isSelected ? null : s.id)}
-                        className="min-w-0 max-w-full flex-1 text-left cursor-pointer group"
-                        title={isSelected ? 'Quitar filtro' : `Filtrar evaluaciones de ${s.name}`}
-                      >
-                        <span className="flex flex-wrap items-center gap-1.5 min-w-0">
-                          <span className="min-w-0 max-w-full font-semibold text-[15px] leading-snug text-[var(--text)] group-hover:text-[#4F46E5] dark:group-hover:text-[#A5A0FF] break-words [overflow-wrap:anywhere]">
-                            {s.name}
-                          </span>
-                          {!selectedProgramFilter && programs.length > 0 && (
-                            <span className="shrink-0 whitespace-nowrap rounded-md bg-[var(--surface-muted)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--text-soft)]">
-                              {programName || 'General'}
+                      <div className="flex min-w-0 max-w-full flex-1 items-center gap-1.5">
+                        {activeReorderSubjects && (
+                          <button
+                            {...subjectsReorder.getHandleProps(subjectIdx, s.name)}
+                            data-study-subject-handle="true"
+                            className="-ml-1 flex h-10 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-soft)] hover:text-[var(--text)] cursor-grab active:cursor-grabbing outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+                          >
+                            <GripVertical className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedSubjectFilter(isSelected ? null : s.id)}
+                          className="min-w-0 max-w-full flex-1 text-left cursor-pointer group"
+                          title={isSelected ? 'Quitar filtro' : `Filtrar evaluaciones de ${s.name}`}
+                        >
+                          <span className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span className="min-w-0 max-w-full font-semibold text-[15px] leading-snug text-[var(--text)] group-hover:text-[#4F46E5] dark:group-hover:text-[#A5A0FF] break-words [overflow-wrap:anywhere]">
+                              {s.name}
                             </span>
-                          )}
-                        </span>
-                        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--text-soft)] mt-0.5">
-                          <span className="whitespace-nowrap">
-                            {stats.examCount} {stats.examCount === 1 ? 'evaluación' : 'evaluaciones'}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span className="whitespace-nowrap">
-                            {formatStudyDuration(stats.studyMinutes)} de estudio
-                          </span>
-                          {stats.topicCount > 0 && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="tabular-nums whitespace-nowrap">
-                                {stats.completedTopicCount}/{stats.topicCount} temas
+                            {!selectedProgramFilter && programs.length > 0 && (
+                              <span className="shrink-0 whitespace-nowrap rounded-md bg-[var(--surface-muted)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--text-soft)]">
+                                {programName || 'General'}
                               </span>
-                            </>
-                          )}
-                          {stats.pendingExamCount > 0 && (
-                            <span className="whitespace-nowrap text-amber-600 dark:text-amber-400 font-medium">
-                              ({stats.pendingExamCount} pend.)
+                            )}
+                          </span>
+                          <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--text-soft)] mt-0.5">
+                            <span className="whitespace-nowrap">
+                              {stats.examCount} {stats.examCount === 1 ? 'evaluación' : 'evaluaciones'}
                             </span>
-                          )}
-                        </span>
-                      </button>
+                            <span aria-hidden="true">·</span>
+                            <span className="whitespace-nowrap">
+                              {formatStudyDuration(stats.studyMinutes)} de estudio
+                            </span>
+                            {stats.topicCount > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="tabular-nums whitespace-nowrap">
+                                  {stats.completedTopicCount}/{stats.topicCount} temas
+                                </span>
+                              </>
+                            )}
+                            {stats.pendingExamCount > 0 && (
+                              <span className="whitespace-nowrap text-amber-600 dark:text-amber-400 font-medium">
+                                ({stats.pendingExamCount} pend.)
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                      </div>
 
                       <div data-subject-actions="true" className="flex items-center gap-1.5 shrink-0">
                         <button
@@ -1496,40 +1732,13 @@ export const EstudiosView: React.FC<EstudiosViewProps> = ({
                     {topicsOpen && (
                       <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-2.5 space-y-2">
                         {subjectTopics.length > 0 ? (
-                          <ul className="space-y-1">
-                            {subjectTopics.map((topic) => (
-                              <li key={topic.id} className="flex items-center justify-between gap-2 py-1 px-1.5 rounded-lg hover:bg-[var(--surface-muted)]/60">
-                                <button
-                                  type="button"
-                                  onClick={() => handleToggleSubjectTopic(s.id, topic.id)}
-                                  aria-pressed={topic.done}
-                                  className="group flex items-center gap-2 min-w-0 flex-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4F46E5] cursor-pointer"
-                                >
-                                  <CompletionCheck checked={topic.done} size="sm" />
-                                  <span className="min-w-0 flex-1">
-                                    <span className={`block text-xs break-words ${topic.done ? 'line-through text-[var(--text-faint)]' : 'text-[var(--text)]'}`}>
-                                      {topic.title}
-                                    </span>
-                                    {topic.practice && topic.practice.attempts > 0 && (
-                                      <span className="block text-[10px] text-[var(--text-soft)] tabular-nums mt-0.5">
-                                        {topic.practice.attempts} {topic.practice.attempts === 1 ? 'repaso' : 'repasos'} · {topic.practice.correct} aciertos
-                                        {topic.practice.bestScore !== undefined ? ` · mejor ${topic.practice.bestScore}%` : ''}
-                                        {topic.practice.lastPracticedAt ? ` · último ${fmtDate(localISODate(new Date(topic.practice.lastPracticedAt)))}` : ''}
-                                      </span>
-                                    )}
-                                  </span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteSubjectTopic(s.id, topic.id)}
-                                  className="p-1 rounded text-[var(--text-faint)] hover:text-red-500 cursor-pointer"
-                                  aria-label={`Quitar tema ${topic.title}`}
-                                >
-                                  <AppIcon name="x" className="h-3 w-3" />
-                                </button>
-                              </li>
-                            ))}
-                          </ul>
+                          <StudyTopicsReorderList
+                            topics={subjectTopics}
+                            showPracticeStats
+                            onToggle={(topicId) => handleToggleSubjectTopic(s.id, topicId)}
+                            onDelete={(topicId) => handleDeleteSubjectTopic(s.id, topicId)}
+                            onReorder={(fromIdx, toIdx) => handleReorderSubjectTopics(s.id, fromIdx, toIdx)}
+                          />
                         ) : (
                           <p className="text-[11px] text-[var(--text-faint)]">
                             Agregá unidades o temas para conectar tu avance real con las prioridades de Hoy.
@@ -1781,31 +1990,12 @@ export const EstudiosView: React.FC<EstudiosViewProps> = ({
                     {examTopicsOpen && (
                       <div className="rounded-xl border border-[var(--border)] bg-[var(--bg)] p-2.5 space-y-2">
                         {ownTopics.length > 0 ? (
-                          <ul className="space-y-1">
-                            {ownTopics.map((topic) => (
-                              <li key={topic.id} className="flex items-center justify-between gap-2 py-1 px-1.5 rounded-lg hover:bg-[var(--surface-muted)]/60">
-                                <button
-                                  type="button"
-                                  onClick={() => handleToggleExamTopic(e.id, topic.id)}
-                                  aria-pressed={topic.done}
-                                  className="group flex items-center gap-2 min-w-0 flex-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4F46E5] cursor-pointer"
-                                >
-                                  <CompletionCheck checked={topic.done} size="sm" />
-                                  <span className={`text-xs break-words ${topic.done ? 'line-through text-[var(--text-faint)]' : 'text-[var(--text)]'}`}>
-                                    {topic.title}
-                                  </span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteExamTopic(e.id, topic.id)}
-                                  className="p-1 rounded text-[var(--text-faint)] hover:text-red-500 cursor-pointer"
-                                  aria-label={`Quitar tema ${topic.title}`}
-                                >
-                                  <AppIcon name="x" className="h-3 w-3" />
-                                </button>
-                              </li>
-                            ))}
-                          </ul>
+                          <StudyTopicsReorderList
+                            topics={ownTopics}
+                            onToggle={(topicId) => handleToggleExamTopic(e.id, topicId)}
+                            onDelete={(topicId) => handleDeleteExamTopic(e.id, topicId)}
+                            onReorder={(fromIdx, toIdx) => handleReorderExamTopics(e.id, fromIdx, toIdx)}
+                          />
                         ) : (
                           <p className="text-[11px] text-[var(--text-faint)]">
                             {prep.totalTopics > 0

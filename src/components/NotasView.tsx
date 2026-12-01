@@ -1,9 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
   Archive,
+  ArrowUpDown,
+  Check,
   ChevronDown,
   ExternalLink,
   Gift,
+  GripVertical,
   Link2,
   MapPin,
   MoreHorizontal,
@@ -40,8 +43,12 @@ import {
   toggleArchiveNote,
   convertNoteToTask,
   getSortedNotes,
+  hasManualNoteOrder,
+  reorderNotesGroup,
   formatRelativeTime,
 } from '../lib/notesFlows';
+import { maskFinancialText } from '../lib/financialPrivacy';
+import { usePointerVerticalReorder } from '../hooks/usePointerVerticalReorder';
 import { showToast } from '../lib/toast';
 import { requestConfirm } from '../lib/confirmDialog';
 import { isStreamingEnabled } from '../lib/moduleVisibility';
@@ -79,6 +86,91 @@ const TagEditor: React.FC<{ value: string; onChange: (value: string) => void }> 
   );
 };
 
+interface NotesReorderGridProps {
+  notes: readonly Postit[];
+  reordering: boolean;
+  privacyActive: boolean;
+  onReorder: (groupIds: readonly string[], fromIndex: number, toIndex: number) => void;
+  onDraggingChange?: (dragging: boolean) => void;
+  id?: string;
+  dataGroup?: string;
+  className?: string;
+  renderCard: (
+    note: Postit,
+    helpers?: {
+      itemProps: ReturnType<ReturnType<typeof usePointerVerticalReorder>['getItemProps']>;
+      handle: React.ReactNode;
+      isDragging: boolean;
+    }
+  ) => React.ReactNode;
+}
+
+const NotesReorderGrid: React.FC<NotesReorderGridProps> = ({
+  notes,
+  reordering,
+  privacyActive,
+  onReorder,
+  onDraggingChange,
+  id,
+  dataGroup,
+  className,
+  renderCard,
+}) => {
+  const noteIds = useMemo(() => notes.map((n) => n.id), [notes]);
+  const canReorder = reordering && notes.length >= 2;
+  const reorder = usePointerVerticalReorder({
+    itemIds: noteIds,
+    disabled: !canReorder,
+    onReorder: (fromIndex, toIndex) => onReorder(noteIds, fromIndex, toIndex),
+  });
+
+  React.useEffect(() => {
+    onDraggingChange?.(reorder.isDragging);
+  }, [reorder.isDragging, onDraggingChange]);
+
+  return (
+    <div
+      id={id}
+      data-notes-reorder-group={dataGroup}
+      className={className || 'grid grid-cols-1 items-start gap-4 md:grid-cols-2 2xl:grid-cols-3'}
+    >
+      {notes.map((p, idx) => {
+        const itemProps = reorder.getItemProps(idx);
+        const isDragging = itemProps['data-dragging'] === 'true';
+        const rawLabel = p.title || p.text.slice(0, 45) || 'nota';
+        const safeLabel = maskFinancialText(rawLabel, privacyActive);
+        const handle = canReorder ? (
+          <button
+            {...reorder.getHandleProps(idx, safeLabel)}
+            data-note-reorder-handle="true"
+            className="-ml-1 mt-0.5 flex h-9 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-200 cursor-grab active:cursor-grabbing outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70"
+          >
+            <GripVertical className="h-4 w-4" aria-hidden="true" />
+          </button>
+        ) : null;
+        return renderCard(p, { itemProps, handle, isDragging });
+      })}
+    </div>
+  );
+};
+
+const NOTES_ORDER_STORAGE_KEY = 'lifeos-notes-order-v1';
+type NotesUiOrder = 'manual' | 'recent' | 'oldest' | 'az';
+
+function loadInitialNoteOrder(postits: readonly Postit[]): NotesUiOrder {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(NOTES_ORDER_STORAGE_KEY);
+      if (saved === 'manual' || saved === 'recent' || saved === 'oldest' || saved === 'az') {
+        return saved;
+      }
+    }
+  } catch {
+    // Ignore storage read errors in restricted environments.
+  }
+  return hasManualNoteOrder(postits) ? 'manual' : 'recent';
+}
+
 interface NotasViewProps {
   state: LifeOSState;
   onUpdateState: (updater: (draft: LifeOSState) => void) => boolean;
@@ -90,6 +182,8 @@ interface NotasViewProps {
   onOpenGym: () => void;
   /** Optional initial new-note modal visibility for deterministic testing. */
   initialShowAddForm?: boolean;
+  /** Optional initial reorder mode for deterministic testing. */
+  initialReorderingNotes?: boolean;
 }
 
 export const NotasView: React.FC<NotasViewProps> = ({
@@ -102,6 +196,7 @@ export const NotasView: React.FC<NotasViewProps> = ({
   storageUserId,
   onOpenGym,
   initialShowAddForm = false,
+  initialReorderingNotes = false,
 }) => {
   const contextPrivacy = usePrivacyMode();
   const privacyActive = Boolean(state.settings?.privacyMode) || contextPrivacy;
@@ -178,11 +273,23 @@ export const NotasView: React.FC<NotasViewProps> = ({
   const [showAddForm, setShowAddForm] = useState(initialShowAddForm);
   const addModalRef = React.useRef<HTMLDivElement>(null);
   const [noteSearch, setNoteSearch] = useState('');
-  const [noteOrder, setNoteOrder] = useState<'pinned' | 'recent'>('recent');
+  const [noteOrder, setNoteOrder] = useState<NotesUiOrder>(() =>
+    initialReorderingNotes ? 'manual' : loadInitialNoteOrder(state.notes?.postits || [])
+  );
+  const setAndPersistNoteOrder = React.useCallback((next: NotesUiOrder) => {
+    setNoteOrder(next);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(NOTES_ORDER_STORAGE_KEY, next);
+      }
+    } catch {
+      // Ignore storage write errors.
+    }
+  }, []);
   const [noteError, setNoteError] = useState('');
   const editorRef = React.useRef<HTMLDivElement>(null);
   const [noteFilter, setNoteFilter] = useState<'activas' | 'fijadas' | 'archivadas'>('activas');
-  const [noteWindow, setNoteWindow] = useState({ query: '', filter: 'activas', order: 'recent', count: 50 });
+  const [noteWindow, setNoteWindow] = useState(() => ({ query: '', filter: 'activas', order: noteOrder, count: 50 }));
   React.useEffect(() => {
     setNoteWindow(previous => previous.query === noteSearch && previous.filter === noteFilter && previous.order === noteOrder
       ? previous : { query: noteSearch, filter: noteFilter, order: noteOrder, count: 50 });
@@ -634,7 +741,44 @@ export const NotasView: React.FC<NotasViewProps> = ({
     filter: noteFilter === 'archivadas' ? 'archived' : 'active', searchQuery: noteSearch, order: noteOrder,
   }).filter((note) => noteFilter !== 'fijadas' || note.pinned), [allNotes, noteFilter, noteSearch, noteOrder]);
   const visibleNoteCount = noteWindow.query === noteSearch && noteWindow.filter === noteFilter && noteWindow.order === noteOrder ? noteWindow.count : 50;
-  const renderedNotes = displayedNotes.slice(0, visibleNoteCount);
+  const renderedNotes = useMemo(() => displayedNotes.slice(0, visibleNoteCount), [displayedNotes, visibleNoteCount]);
+  const pinnedRenderedNotes = useMemo(() => renderedNotes.filter((n) => Boolean(n.pinned)), [renderedNotes]);
+  const regularRenderedNotes = useMemo(() => renderedNotes.filter((n) => !n.pinned), [renderedNotes]);
+  const [isReorderingNotes, setIsReorderingNotes] = useState(initialReorderingNotes);
+  const [isDraggingAnyNote, setIsDraggingAnyNote] = useState(false);
+  const canReorderNotes =
+    !noteSearch.trim() &&
+    noteFilter !== 'archivadas' &&
+    (pinnedRenderedNotes.length >= 2 || regularRenderedNotes.length >= 2);
+  const activeReorderNotes = isReorderingNotes && canReorderNotes;
+
+  React.useEffect(() => {
+    if (!canReorderNotes && isReorderingNotes) {
+      setIsReorderingNotes(false);
+    }
+  }, [canReorderNotes, isReorderingNotes]);
+
+  React.useEffect(() => {
+    if (!activeReorderNotes) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !isDraggingAnyNote) {
+        setIsReorderingNotes(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeReorderNotes, isDraggingAnyNote]);
+
+  const handleReorderNotesGroup = React.useCallback(
+    (groupIds: readonly string[], fromIndex: number, toIndex: number) => {
+      onUpdateState((draft) => {
+        reorderNotesGroup(draft, groupIds, fromIndex, toIndex);
+      });
+      setAndPersistNoteOrder('manual');
+    },
+    [onUpdateState, setAndPersistNoteOrder]
+  );
+
   const expandNotes = (count: number) => setNoteWindow({ query: noteSearch, filter: noteFilter, order: noteOrder, count });
   const navigationNotes = React.useRef({ notes: allNotes, order: noteOrder });
   navigationNotes.current = { notes: allNotes, order: noteOrder };
@@ -1071,195 +1215,316 @@ export const NotasView: React.FC<NotasViewProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span role="status">{displayedNotes.length} {displayedNotes.length === 1 ? 'nota' : 'notas'}{noteSearch ? ' encontradas' : ''}</span>
-            <label className="flex items-center gap-2">
-              <span>Ordenar</span>
-              <span className="relative inline-flex items-center">
-                <select aria-label="Ordenar notas" value={noteOrder} onChange={(event) => setNoteOrder(event.target.value as 'recent' | 'pinned')} className="celestian-clean-field min-h-10 appearance-none rounded-xl border border-slate-200/80 bg-white pl-3 pr-9 text-sm text-slate-900 dark:border-white/[0.08] dark:bg-[#0D111A] dark:text-slate-100 cursor-pointer">
-                  <option value="recent">Más recientes</option>
-                  <option value="pinned">Fijadas primero</option>
-                </select>
-                <ChevronDown size={15} strokeWidth={1.75} aria-hidden="true" className="pointer-events-none absolute right-2.5 text-slate-400 dark:text-slate-500" />
-              </span>
-            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              {canReorderNotes && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !isReorderingNotes;
+                    setIsReorderingNotes(next);
+                    if (next && noteOrder !== 'manual') {
+                      setAndPersistNoteOrder('manual');
+                    }
+                  }}
+                  data-notes-reorder-toggle="true"
+                  aria-pressed={activeReorderNotes}
+                  aria-label={activeReorderNotes ? 'Terminar de reordenar' : 'Reordenar'}
+                  title={activeReorderNotes ? 'Terminar de reordenar' : 'Reordenar'}
+                  className={`inline-flex min-h-10 items-center justify-center rounded-xl border text-xs font-semibold ${segmentedBtnBase} ${
+                    activeReorderNotes
+                      ? 'gap-1.5 px-3 border-[#4F46E5] bg-[#4F46E5]/10 text-[#4F46E5] dark:text-[#818CF8]'
+                      : 'w-10 border-slate-200/80 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-white/[0.08] dark:bg-[#0D111A] dark:text-slate-300 dark:hover:bg-white/[0.04] dark:hover:text-slate-100'
+                  }`}
+                >
+                  {activeReorderNotes ? (
+                    <>
+                      <Check size={14} strokeWidth={2} aria-hidden="true" />
+                      <span>Listo</span>
+                    </>
+                  ) : (
+                    <ArrowUpDown size={15} strokeWidth={1.75} aria-hidden="true" />
+                  )}
+                </button>
+              )}
+              <label className="flex items-center gap-2">
+                <span>Ordenar</span>
+                <span className="relative inline-flex items-center">
+                  <select
+                    aria-label="Ordenar notas"
+                    value={noteOrder}
+                    onChange={(event) => {
+                      const nextOrder = event.target.value as NotesUiOrder;
+                      setAndPersistNoteOrder(nextOrder);
+                      if (nextOrder !== 'manual' && isReorderingNotes) {
+                        setIsReorderingNotes(false);
+                      }
+                    }}
+                    className="celestian-clean-field min-h-10 appearance-none rounded-xl border border-slate-200/80 bg-white pl-3 pr-9 text-sm text-slate-900 dark:border-white/[0.08] dark:bg-[#0D111A] dark:text-slate-100 cursor-pointer"
+                  >
+                    <option value="manual">Manual</option>
+                    <option value="recent">Más recientes</option>
+                    <option value="oldest">Más antiguas</option>
+                    <option value="az">A–Z</option>
+                  </select>
+                  <ChevronDown size={15} strokeWidth={1.75} aria-hidden="true" className="pointer-events-none absolute right-2.5 text-slate-400 dark:text-slate-500" />
+                </span>
+              </label>
+            </div>
           </div>
 
           {/* Notes Grid */}
-          <div id="notes-grid" className="grid grid-cols-1 items-start gap-4 md:grid-cols-2 2xl:grid-cols-3">
-            {displayedNotes.length === 0 ? (
-              <SurfaceCard className="col-span-full flex flex-col items-center justify-center gap-3 px-4 py-10 text-center">
-                <StickyNote size={24} strokeWidth={1.75} className="text-slate-400 dark:text-slate-500" aria-hidden="true" />
-                <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                  {noteSearch.trim()
-                    ? `No se encontraron notas para "${noteSearch}".`
-                    : noteFilter === 'fijadas'
-                    ? 'No tenés notas fijadas. Fijá una nota importante para verla arriba.'
-                    : noteFilter === 'archivadas'
-                    ? 'No hay notas archivadas.'
-                    : 'No tenés notas guardadas. Creá una nota para comenzar.'}
-                </p>
-                {!showAddForm && !noteSearch.trim() && noteFilter === 'activas' && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAddForm(true)}
-                    className={primaryBtnClass}
-                  >
-                    <Plus size={15} strokeWidth={1.75} aria-hidden="true" />
-                    <span>Crear primera nota</span>
-                  </button>
-                )}
-              </SurfaceCard>
-            ) : (
-              renderedNotes.map((p) => {
-                const relative = formatRelativeTime(p.updatedAt || p.date);
-                const isPinned = Boolean(p.pinned);
-                const isArchived = Boolean(p.archived);
+          {(() => {
+            const renderNoteCard = (
+              p: Postit,
+              helpers?: {
+                itemProps: ReturnType<ReturnType<typeof usePointerVerticalReorder>['getItemProps']>;
+                handle: React.ReactNode;
+                isDragging: boolean;
+              }
+            ) => {
+              const relative = formatRelativeTime(p.updatedAt || p.date);
+              const isPinned = Boolean(p.pinned);
+              const isArchived = Boolean(p.archived);
+              const isDraggingNote = Boolean(helpers?.isDragging);
 
-                return (
-                  <SurfaceCard
-                    as="div"
-                    key={p.id}
-                    id={`note-${p.id}`}
-                    className={`relative flex flex-col gap-3 p-4 sm:p-5 transition-colors ${openNoteMenuId === p.id ? 'z-20' : ''} ${
-                      isPinned
-                        ? 'border-[#4F46E5]/35 bg-[#4F46E5]/[0.04] dark:border-indigo-400/35 dark:bg-indigo-500/[0.08]'
-                        : isArchived
-                        ? 'opacity-85'
-                        : 'hover:border-[#4F46E5]/30'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 flex-1 items-start gap-2">
-                        {isPinned && <Pin size={15} strokeWidth={1.75} aria-label="Nota fijada" className="mt-1 shrink-0 text-[#4F46E5] dark:text-indigo-400" />}
-                        {p.title && (
-                          <button type="button" onClick={() => handleStartEdit(p)} className="min-w-0 flex-1 text-left cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#4F46E5]" aria-label={`Abrir nota ${p.title}`}>
-                            <h3 className="text-[15px] font-semibold leading-snug tracking-[-0.015em] text-slate-900 dark:text-slate-100 break-words [overflow-wrap:anywhere]">
-                              <PrivateFinancialText>{p.title}</PrivateFinancialText>
-                            </h3>
-                          </button>
-                        )}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-0.5">
-                        <button
-                          type="button"
-                          onClick={() => handleTogglePin(p.id, isPinned)}
-                          aria-label={`${isPinned ? 'Desfijar' : 'Fijar'} nota ${p.title || p.text.slice(0, 45)}`}
-                          aria-pressed={isPinned}
-                          title={isPinned ? 'Desfijar nota' : 'Fijar arriba'}
-                          className={`inline-flex min-h-11 min-w-11 sm:min-h-10 sm:min-w-10 items-center justify-center rounded-xl transition-colors cursor-pointer ${segmentedBtnBase} ${
-                            isPinned
-                              ? 'text-[#4F46E5] bg-indigo-500/10 hover:bg-indigo-500/15 dark:text-indigo-300'
-                              : 'text-slate-400 hover:bg-slate-100 hover:text-[#4F46E5] dark:hover:bg-white/[0.06] dark:hover:text-indigo-300'
-                          }`}
-                        >
-                          <Pin size={15} strokeWidth={1.75} aria-hidden="true" />
+              return (
+                <div
+                  key={p.id}
+                  id={`note-${p.id}`}
+                  data-note-card-id={p.id}
+                  {...(helpers?.itemProps || {})}
+                  className={`relative flex flex-col gap-3 rounded-2xl border p-4 sm:p-5 transition-colors ${
+                    isDraggingNote
+                      ? 'bg-white dark:bg-[#0D111A] border-[#4F46E5] ring-2 ring-[#4F46E5]/50 shadow-xl z-20'
+                      : isPinned
+                      ? `border-[#4F46E5]/35 bg-[#4F46E5]/[0.04] shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:border-indigo-400/35 dark:bg-indigo-500/[0.08] dark:shadow-none ${openNoteMenuId === p.id ? 'z-20' : ''}`
+                      : `border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:border-white/[0.07] dark:bg-[#0D111A] dark:shadow-none ${openNoteMenuId === p.id ? 'z-20' : ''} ${
+                          isArchived ? 'opacity-85' : 'hover:border-[#4F46E5]/30'
+                        }`
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 items-start gap-2">
+                      {helpers?.handle}
+                      {isPinned && <Pin size={15} strokeWidth={1.75} aria-label="Nota fijada" className="mt-1 shrink-0 text-[#4F46E5] dark:text-indigo-400" />}
+                      {p.title && (
+                        <button type="button" onClick={() => handleStartEdit(p)} className="min-w-0 flex-1 text-left cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#4F46E5]" aria-label={`Abrir nota ${p.title}`}>
+                          <h3 className="text-[15px] font-semibold leading-snug tracking-[-0.015em] text-slate-900 dark:text-slate-100 break-words [overflow-wrap:anywhere]">
+                            <PrivateFinancialText>{p.title}</PrivateFinancialText>
+                          </h3>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleStartEdit(p)}
-                          aria-label={`Editar nota ${p.title || p.text.slice(0, 45)}`}
-                          title="Editar nota"
-                          className={`inline-flex min-h-11 min-w-11 sm:min-h-10 sm:min-w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-[#4F46E5] dark:hover:bg-white/[0.06] dark:hover:text-indigo-300 ${segmentedBtnBase}`}
-                        >
-                          <Pencil size={15} strokeWidth={1.75} aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeletePostit(p.id)}
-                          aria-label={`Eliminar nota ${p.title || p.text.slice(0, 45)}`}
-                          title="Eliminar nota"
-                          className={`inline-flex min-h-11 min-w-11 sm:min-h-10 sm:min-w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 ${segmentedBtnBase}`}
-                        >
-                          <Trash2 size={15} strokeWidth={1.75} aria-hidden="true" />
-                        </button>
-                        <div className="relative shrink-0" data-note-menu onBlur={(event) => {
-                          if (!event.currentTarget.contains(event.relatedTarget)) setOpenNoteMenuId(null);
-                        }}>
-                          <button
-                            id={`note-menu-trigger-${p.id}`}
-                            type="button"
-                            onClick={() => setOpenNoteMenuId(openNoteMenuId === p.id ? null : p.id)}
-                            aria-label={`Acciones de la nota ${p.title || p.text.slice(0, 45)}`}
-                            title="Más acciones"
-                            aria-haspopup="menu"
-                            aria-expanded={openNoteMenuId === p.id}
-                            className={`inline-flex min-h-11 min-w-11 sm:min-h-10 sm:min-w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-800 dark:hover:bg-white/[0.06] dark:hover:text-slate-100 ${segmentedBtnBase}`}
-                          >
-                            <MoreHorizontal size={18} strokeWidth={1.75} aria-hidden="true" />
-                          </button>
-                          {openNoteMenuId === p.id && (
-                            <div
-                              role="menu"
-                              aria-label="Acciones de nota"
-                              onKeyDown={(event) => {
-                                if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-                                event.preventDefault();
-                                const items = Array.from(event.currentTarget.querySelectorAll('[role="menuitem"]')) as HTMLButtonElement[];
-                                const current = items.indexOf(document.activeElement as HTMLButtonElement);
-                                const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : event.key === 'ArrowDown' ? (current + 1) % items.length : (current - 1 + items.length) % items.length;
-                                items[next]?.focus();
-                              }}
-                              className="absolute right-0 top-full z-30 mt-1 w-48 rounded-xl border border-slate-200/80 bg-white p-1.5 shadow-lg dark:border-white/[0.08] dark:bg-[#0D111A]"
-                            >
-                              <button role="menuitem" type="button" onClick={() => { setOpenNoteMenuId(null); handleStartEdit(p); }} className="block min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer">Editar</button>
-                              <button role="menuitem" type="button" onClick={() => { setOpenNoteMenuId(null); handleTogglePin(p.id, isPinned); }} className="block min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer">{isPinned ? 'Desfijar' : 'Fijar'}</button>
-                              <button role="menuitem" type="button" onClick={() => { setOpenNoteMenuId(null); handleConvertToTask(p.id); }} className="block min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer">Convertir a tarea</button>
-                              {GYM_NOTE_PLACEMENTS_ENABLED && (currentPlacements.some((placement) => placement.noteId === p.id) ? (
-                                <>
-                                  <button role="menuitem" type="button" onClick={() => { setOpenNoteMenuId(null); onOpenGym(); }} className="block min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer">Ver en Gimnasio</button>
-                                  <button role="menuitem" type="button" onClick={() => handleRemoveFromGym(p.id)} className="block min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer">Retirar de Gimnasio</button>
-                                </>
-                              ) : <button role="menuitem" type="button" onClick={() => handlePlaceInGym(p.id)} className="block min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer">Colocar en… Gimnasio</button>)}
-                              <button role="menuitem" type="button" onClick={() => { setOpenNoteMenuId(null); handleToggleArchive(p.id, isArchived); }} className="block min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer">{isArchived ? 'Restaurar' : 'Archivar'}</button>
-                              <button role="menuitem" type="button" onClick={() => handleDeletePostit(p.id)} className="block min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm text-rose-600 hover:bg-rose-500/10 dark:text-rose-400 cursor-pointer">Eliminar</button>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <button type="button" onClick={() => handleStartEdit(p)} className="min-w-0 text-left cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#4F46E5]" aria-label={`Abrir contenido de la nota ${p.title || p.text.slice(0, 45)}`}>
-                      <span className="line-clamp-5 text-sm leading-6 text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                        <PrivateFinancialText>{p.text}</PrivateFinancialText>
-                      </span>
-                    </button>
-
-                    {/* Footer: Tags and Relative Date */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs dark:border-white/[0.06]">
-                      {p.tags && p.tags.length > 0 ? (
-                        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                          {p.tags.map((tag) => (
-                            <button
-                              key={tag}
-                              type="button"
-                              onClick={() => setNoteSearch(tag)}
-                              className="min-h-10 max-w-full truncate rounded-lg border border-slate-200/80 bg-slate-50 px-2.5 text-xs font-medium text-slate-600 hover:border-[#4F46E5] hover:text-[#4F46E5] dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300 dark:hover:text-indigo-300 cursor-pointer"
-                              title={`Filtrar por #${tag}`}
-                            >
-                              #{tag}
-                            </button>
-                          ))}
-                        </div>
-                      ) : (
-                        <div />
                       )}
-
-                      <div className="ml-auto flex shrink-0 items-center gap-1.5 tabular-nums text-slate-400 dark:text-slate-500">
-                        {isPinned && <span className="font-medium text-[#4F46E5] dark:text-indigo-400">Fijada ·</span>}
-                        {isArchived && (
-                          <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600 dark:bg-white/[0.06] dark:text-slate-400">
-                            Archivada
-                          </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePin(p.id, isPinned)}
+                        aria-label={`${isPinned ? 'Desfijar' : 'Fijar'} nota ${p.title || p.text.slice(0, 45)}`}
+                        aria-pressed={isPinned}
+                        title={isPinned ? 'Desfijar nota' : 'Fijar arriba'}
+                        className={`inline-flex min-h-11 min-w-11 sm:min-h-10 sm:min-w-10 items-center justify-center rounded-xl transition-colors cursor-pointer ${segmentedBtnBase} ${
+                          isPinned
+                            ? 'text-[#4F46E5] bg-indigo-500/10 hover:bg-indigo-500/15 dark:text-indigo-300'
+                            : 'text-slate-400 hover:bg-slate-100 hover:text-[#4F46E5] dark:hover:bg-white/[0.06] dark:hover:text-indigo-300'
+                        }`}
+                      >
+                        <Pin size={15} strokeWidth={1.75} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleStartEdit(p)}
+                        aria-label={`Editar nota ${p.title || p.text.slice(0, 45)}`}
+                        title="Editar nota"
+                        className={`inline-flex min-h-11 min-w-11 sm:min-h-10 sm:min-w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-[#4F46E5] dark:hover:bg-white/[0.06] dark:hover:text-indigo-300 ${segmentedBtnBase}`}
+                      >
+                        <Pencil size={15} strokeWidth={1.75} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeletePostit(p.id)}
+                        aria-label={`Eliminar nota ${p.title || p.text.slice(0, 45)}`}
+                        title="Eliminar nota"
+                        className={`inline-flex min-h-11 min-w-11 sm:min-h-10 sm:min-w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 ${segmentedBtnBase}`}
+                      >
+                        <Trash2 size={15} strokeWidth={1.75} aria-hidden="true" />
+                      </button>
+                      <div className="relative shrink-0" data-note-menu onBlur={(event) => {
+                        if (!event.currentTarget.contains(event.relatedTarget)) setOpenNoteMenuId(null);
+                      }}>
+                        <button
+                          id={`note-menu-trigger-${p.id}`}
+                          type="button"
+                          onClick={() => setOpenNoteMenuId(openNoteMenuId === p.id ? null : p.id)}
+                          aria-label={`Acciones de la nota ${p.title || p.text.slice(0, 45)}`}
+                          title="Más acciones"
+                          aria-haspopup="menu"
+                          aria-expanded={openNoteMenuId === p.id}
+                          className={`inline-flex min-h-11 min-w-11 sm:min-h-10 sm:min-w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-800 dark:hover:bg-white/[0.06] dark:hover:text-slate-100 ${segmentedBtnBase}`}
+                        >
+                          <MoreHorizontal size={18} strokeWidth={1.75} aria-hidden="true" />
+                        </button>
+                        {openNoteMenuId === p.id && (
+                          <div
+                            role="menu"
+                            aria-label="Acciones de nota"
+                            onKeyDown={(event) => {
+                              if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+                              event.preventDefault();
+                              const items = Array.from(event.currentTarget.querySelectorAll('[role="menuitem"]')) as HTMLButtonElement[];
+                              const current = items.indexOf(document.activeElement as HTMLButtonElement);
+                              const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : event.key === 'ArrowDown' ? (current + 1) % items.length : (current - 1 + items.length) % items.length;
+                              items[next]?.focus();
+                            }}
+                            className="absolute right-0 top-full z-30 mt-1 w-48 rounded-xl border border-slate-200/80 bg-white p-1.5 shadow-lg dark:border-white/[0.08] dark:bg-[#0D111A]"
+                          >
+                            <button role="menuitem" type="button" onClick={() => { setOpenNoteMenuId(null); handleStartEdit(p); }} className="block min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer">Editar</button>
+                            <button role="menuitem" type="button" onClick={() => { setOpenNoteMenuId(null); handleTogglePin(p.id, isPinned); }} className="block min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer">{isPinned ? 'Desfijar' : 'Fijar'}</button>
+                            <button role="menuitem" type="button" onClick={() => { setOpenNoteMenuId(null); handleConvertToTask(p.id); }} className="block min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer">Convertir a tarea</button>
+                            {GYM_NOTE_PLACEMENTS_ENABLED && (currentPlacements.some((placement) => placement.noteId === p.id) ? (
+                              <>
+                                <button role="menuitem" type="button" onClick={() => { setOpenNoteMenuId(null); onOpenGym(); }} className="block min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer">Ver en Gimnasio</button>
+                                <button role="menuitem" type="button" onClick={() => handleRemoveFromGym(p.id)} className="block min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer">Retirar de Gimnasio</button>
+                              </>
+                            ) : <button role="menuitem" type="button" onClick={() => handlePlaceInGym(p.id)} className="block min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer">Colocar en… Gimnasio</button>)}
+                            <button role="menuitem" type="button" onClick={() => { setOpenNoteMenuId(null); handleToggleArchive(p.id, isArchived); }} className="block min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm text-slate-800 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer">{isArchived ? 'Restaurar' : 'Archivar'}</button>
+                            <button role="menuitem" type="button" onClick={() => handleDeletePostit(p.id)} className="block min-h-10 w-full rounded-lg px-3 py-2 text-left text-sm text-rose-600 hover:bg-rose-500/10 dark:text-rose-400 cursor-pointer">Eliminar</button>
+                          </div>
                         )}
-                        <span title={p.updatedAt ? `Modificada: ${p.updatedAt}` : `Creada: ${p.date}`}>
-                          {relative}
-                        </span>
                       </div>
                     </div>
+                  </div>
+
+                  <button type="button" onClick={() => handleStartEdit(p)} className="min-w-0 text-left cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#4F46E5]" aria-label={`Abrir contenido de la nota ${p.title || p.text.slice(0, 45)}`}>
+                    <span className="line-clamp-5 text-sm leading-6 text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                      <PrivateFinancialText>{p.text}</PrivateFinancialText>
+                    </span>
+                  </button>
+
+                  {/* Footer: Tags and Relative Date */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs dark:border-white/[0.06]">
+                    {p.tags && p.tags.length > 0 ? (
+                      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                        {p.tags.map((tag) => (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => setNoteSearch(tag)}
+                            className="min-h-10 max-w-full truncate rounded-lg border border-slate-200/80 bg-slate-50 px-2.5 text-xs font-medium text-slate-600 hover:border-[#4F46E5] hover:text-[#4F46E5] dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300 dark:hover:text-indigo-300 cursor-pointer"
+                            title={`Filtrar por #${tag}`}
+                          >
+                            #{tag}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div />
+                    )}
+
+                    <div className="ml-auto flex shrink-0 items-center gap-1.5 tabular-nums text-slate-400 dark:text-slate-500">
+                      {isPinned && (
+                        <>
+                          <span className="font-medium text-[#4F46E5] dark:text-indigo-400">Fijada</span>
+                          <span aria-hidden="true">{' · '}</span>
+                        </>
+                      )}
+                      {isArchived && (
+                        <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600 dark:bg-white/[0.06] dark:text-slate-400">
+                          Archivada
+                        </span>
+                      )}
+                      <span title={p.updatedAt ? `Modificada: ${p.updatedAt}` : `Creada: ${p.date}`}>
+                        {relative}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            };
+
+            if (displayedNotes.length === 0) {
+              return (
+                <div id="notes-grid" className="grid grid-cols-1 items-start gap-4 md:grid-cols-2 2xl:grid-cols-3">
+                  <SurfaceCard className="col-span-full flex flex-col items-center justify-center gap-3 px-4 py-10 text-center">
+                    <StickyNote size={24} strokeWidth={1.75} className="text-slate-400 dark:text-slate-500" aria-hidden="true" />
+                    <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                      {noteSearch.trim()
+                        ? `No se encontraron notas para "${noteSearch}".`
+                        : noteFilter === 'fijadas'
+                        ? 'No tenés notas fijadas. Fijá una nota importante para verla arriba.'
+                        : noteFilter === 'archivadas'
+                        ? 'No hay notas archivadas.'
+                        : 'No tenés notas guardadas. Creá una nota para comenzar.'}
+                    </p>
+                    {!showAddForm && !noteSearch.trim() && noteFilter === 'activas' && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAddForm(true)}
+                        className={primaryBtnClass}
+                      >
+                        <Plus size={15} strokeWidth={1.75} aria-hidden="true" />
+                        <span>Crear primera nota</span>
+                      </button>
+                    )}
                   </SurfaceCard>
-                );
-              })
-            )}
-          </div>
+                </div>
+              );
+            }
+
+            const showSplitSections =
+              noteFilter === 'activas' &&
+              !noteSearch.trim() &&
+              pinnedRenderedNotes.length > 0 &&
+              regularRenderedNotes.length > 0;
+
+            if (showSplitSections) {
+              return (
+                <div id="notes-grid" className="space-y-5">
+                  <div className="space-y-2" data-notes-section="pinned">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      <Pin size={13} strokeWidth={1.75} aria-hidden="true" className="text-[#4F46E5] dark:text-indigo-400" />
+                      <span>Fijadas ({pinnedRenderedNotes.length})</span>
+                    </div>
+                    <NotesReorderGrid
+                      notes={pinnedRenderedNotes}
+                      reordering={activeReorderNotes}
+                      privacyActive={privacyActive}
+                      dataGroup="pinned"
+                      onReorder={handleReorderNotesGroup}
+                      onDraggingChange={setIsDraggingAnyNote}
+                      renderCard={renderNoteCard}
+                    />
+                  </div>
+                  <div className="space-y-2" data-notes-section="regular">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      Notas ({regularRenderedNotes.length})
+                    </div>
+                    <NotesReorderGrid
+                      notes={regularRenderedNotes}
+                      reordering={activeReorderNotes}
+                      privacyActive={privacyActive}
+                      dataGroup="regular"
+                      onReorder={handleReorderNotesGroup}
+                      onDraggingChange={setIsDraggingAnyNote}
+                      renderCard={renderNoteCard}
+                    />
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <NotesReorderGrid
+                id="notes-grid"
+                notes={renderedNotes}
+                reordering={activeReorderNotes}
+                privacyActive={privacyActive}
+                dataGroup={noteFilter === 'fijadas' || (pinnedRenderedNotes.length > 0 && regularRenderedNotes.length === 0) ? 'pinned' : 'regular'}
+                onReorder={handleReorderNotesGroup}
+                onDraggingChange={setIsDraggingAnyNote}
+                renderCard={renderNoteCard}
+              />
+            );
+          })()}
 
           {renderedNotes.length < displayedNotes.length && (
             <div className="flex flex-wrap items-center justify-center gap-3 pt-4">

@@ -1,14 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  ArrowUpDown,
   Briefcase,
   CalendarDays,
+  Check,
   ChevronDown,
   ChevronUp,
   Clock,
   Dumbbell,
   EyeOff,
   FileText,
+  GripVertical,
   MoreHorizontal,
   Plus,
   Repeat,
@@ -24,6 +27,7 @@ import { CompletionCheck } from './ui/CompletionCheck';
 import { PrivateFinancialText } from './PrivacyAmount';
 import { focusTargetElement } from '../lib/navigationFocus';
 import { ListDivider, SectionHeader, SurfaceCard } from './ui/SurfacePrimitives';
+import { usePointerVerticalReorder } from '../hooks/usePointerVerticalReorder';
 
 interface TodayAgendaSectionProps {
   entries: TodayAgendaEntry[];
@@ -44,6 +48,7 @@ interface TodayAgendaSectionProps {
   onToggleExtra?: (extraId: string) => void;
   onRescheduleExtra?: (extraId: string, newDate: string) => void;
   onMoveAllPastToToday?: () => void;
+  onReorderUntimed?: (orderedEntries: TodayAgendaEntry[], fromIndex: number, toIndex: number) => void;
   initialFocusId?: string | null;
   focusNonce?: number;
   openLabel?: string | null;
@@ -76,6 +81,9 @@ const AgendaBlockRow: React.FC<{
   onToggleSkipToday?: (entry: TodayAgendaEntry) => void;
   onMoveToTomorrow?: (entry: TodayAgendaEntry) => void;
   onRemoveFromToday?: (entry: TodayAgendaEntry) => void;
+  itemProps?: ReturnType<ReturnType<typeof usePointerVerticalReorder>['getItemProps']>;
+  dragHandle?: React.ReactNode;
+  isDragging?: boolean;
 }> = ({
   block,
   isNextUpcoming,
@@ -87,6 +95,9 @@ const AgendaBlockRow: React.FC<{
   onToggleSkipToday,
   onMoveToTomorrow,
   onRemoveFromToday,
+  itemProps,
+  dragHandle,
+  isDragging = false,
 }) => {
   const { entry, temporalStatus, gymFusion, minutesUntil, skipped } = block;
   const rowId = entry.todayItem?.kind === 'toggle-extra-today' ? `today-extra-${entry.id}` : undefined;
@@ -163,10 +174,13 @@ const AgendaBlockRow: React.FC<{
   return (
     <div
       id={rowId}
+      {...(itemProps || {})}
       data-temporal-status={isSkipped ? 'skipped' : temporalStatus}
       data-skipped={isSkipped ? 'true' : 'false'}
       className={`today-agenda-entry group/row relative grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 py-3.5 transition-colors sm:grid-cols-[3.75rem_auto_minmax(0,1fr)_auto] ${
-        isCurrent
+        isDragging
+          ? 'rounded-xl bg-white dark:bg-[#0D111A] ring-2 ring-[#4F46E5]/70 shadow-xl z-20'
+          : isCurrent
           ? '-mx-2 rounded-xl bg-indigo-50/70 px-2 dark:bg-indigo-500/[0.08]'
           : ''
       }`}
@@ -184,24 +198,27 @@ const AgendaBlockRow: React.FC<{
         </span>
       </div>
 
-      {/* Completion check or bare domain icon */}
-      {entry.completable ? (
-        <button
-          type="button"
-          onClick={() => onToggle(entry)}
-          aria-label={entry.done ? `Marcar como pendiente: ${entry.label}` : `Completar: ${entry.label}`}
-          aria-pressed={entry.done}
-          className={`lifeos-task-check group relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 cursor-pointer ${
-            entry.done ? 'is-completed' : 'is-pending'
-          }`}
-        >
-          <CompletionCheck checked={entry.done} size="md" />
-        </button>
-      ) : (
-        <span className={`flex h-10 w-10 shrink-0 items-center justify-center ${mutedMetaClass}`} title="Evento informativo">
-          {renderEntryIcon(entry)}
-        </span>
-      )}
+      {/* Drag handle (untimed only when >= 2) + Completion check or bare domain icon */}
+      <div className="flex shrink-0 items-center gap-0.5">
+        {dragHandle}
+        {entry.completable ? (
+          <button
+            type="button"
+            onClick={() => onToggle(entry)}
+            aria-label={entry.done ? `Marcar como pendiente: ${entry.label}` : `Completar: ${entry.label}`}
+            aria-pressed={entry.done}
+            className={`lifeos-task-check group relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 cursor-pointer ${
+              entry.done ? 'is-completed' : 'is-pending'
+            }`}
+          >
+            <CompletionCheck checked={entry.done} size="md" />
+          </button>
+        ) : (
+          <span className={`flex h-10 w-10 shrink-0 items-center justify-center ${mutedMetaClass}`} title="Evento informativo">
+            {renderEntryIcon(entry)}
+          </span>
+        )}
+      </div>
 
       {/* Content */}
       <button
@@ -375,6 +392,7 @@ export const TodayAgendaSection: React.FC<TodayAgendaSectionProps> = ({
   onToggleExtra,
   onRescheduleExtra,
   onMoveAllPastToToday,
+  onReorderUntimed,
   initialFocusId,
   focusNonce,
   openLabel = 'Abrir Agenda',
@@ -384,6 +402,7 @@ export const TodayAgendaSection: React.FC<TodayAgendaSectionProps> = ({
   const [isPastExpanded, setIsPastExpanded] = useState(false);
   const [isFutureExpanded, setIsFutureExpanded] = useState(false);
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
+  const [isReorderingUntimed, setIsReorderingUntimed] = useState(false);
   const sectionRef = useRef<HTMLDivElement>(null);
   const currentToday = todayIso || todayISO();
 
@@ -397,15 +416,50 @@ export const TodayAgendaSection: React.FC<TodayAgendaSectionProps> = ({
       endMinutes: null,
     }));
 
-  const resolvedUntimed: TodayControlBlock[] = untimedTasks ?? entries
-    .filter((entry) => !entry.time && entry.source !== 'rutina')
-    .map((entry) => ({
-      entry,
-      domain: entry.source === 'gym' ? 'gym' : 'general',
-      temporalStatus: 'untimed',
-      startMinutes: null,
-      endMinutes: null,
-    }));
+  const resolvedUntimed: TodayControlBlock[] = useMemo(
+    () =>
+      untimedTasks ??
+      entries
+        .filter((entry) => !entry.time && entry.source !== 'rutina')
+        .map((entry) => ({
+          entry,
+          domain: entry.source === 'gym' ? 'gym' : 'general',
+          temporalStatus: 'untimed' as const,
+          startMinutes: null,
+          endMinutes: null,
+        })),
+    [untimedTasks, entries]
+  );
+
+  const canReorderUntimed = Boolean(onReorderUntimed) && resolvedUntimed.length >= 2;
+  const untimedReorder = usePointerVerticalReorder({
+    itemIds: resolvedUntimed.map((block) => block.entry.key),
+    disabled: !canReorderUntimed,
+    onReorder: (fromIndex, toIndex) => {
+      onReorderUntimed?.(
+        resolvedUntimed.map((block) => block.entry),
+        fromIndex,
+        toIndex
+      );
+    },
+  });
+
+  useEffect(() => {
+    if (!canReorderUntimed && isReorderingUntimed) {
+      setIsReorderingUntimed(false);
+    }
+  }, [canReorderUntimed, isReorderingUntimed]);
+
+  useEffect(() => {
+    if (!isReorderingUntimed) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !untimedReorder.isDragging) {
+        setIsReorderingUntimed(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isReorderingUntimed, untimedReorder.isDragging]);
 
   const resolvedHabits: TodayAgendaEntry[] =
     timedBlocks || untimedTasks
@@ -647,26 +701,71 @@ export const TodayAgendaSection: React.FC<TodayAgendaSectionProps> = ({
 
               {resolvedUntimed.length > 0 && (
                 <div className={resolvedTimed.length > 0 ? 'border-t border-slate-100 pt-3 dark:border-white/[0.06]' : ''}>
-                  <div className="mb-1 text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    Sin horario fijo
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Sin horario fijo
+                    </span>
+                    {canReorderUntimed && (
+                      <button
+                        type="button"
+                        onClick={() => setIsReorderingUntimed((prev) => !prev)}
+                        data-today-untimed-reorder-toggle="true"
+                        aria-pressed={isReorderingUntimed}
+                        aria-label={isReorderingUntimed ? 'Terminar de reordenar' : 'Reordenar'}
+                        title={isReorderingUntimed ? 'Terminar de reordenar' : 'Reordenar'}
+                        className={`sm:hidden inline-flex items-center justify-center rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${
+                          isReorderingUntimed
+                            ? 'gap-1 px-2 py-1 border-[#4F46E5] bg-[#4F46E5]/10 text-[#4F46E5] dark:text-[#818CF8]'
+                            : 'h-7 w-7 border-slate-200/80 text-slate-600 dark:border-white/[0.08] dark:text-slate-300'
+                        }`}
+                      >
+                        {isReorderingUntimed ? (
+                          <>
+                            <Check className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+                            <span>Listo</span>
+                          </>
+                        ) : (
+                          <ArrowUpDown className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                        )}
+                      </button>
+                    )}
                   </div>
-                  <ListDivider>
-                    {resolvedUntimed.map((block) => (
-                      <AgendaBlockRow
-                        key={block.entry.key}
-                        block={block}
-                        menuOpen={openMenuKey === block.entry.key}
-                        onToggleMenu={() =>
-                          setOpenMenuKey((prev) => (prev === block.entry.key ? null : block.entry.key))
-                        }
-                        onCloseMenu={() => setOpenMenuKey(null)}
-                        onToggle={onToggle}
-                        onOpenEntry={onOpenEntry}
-                        onToggleSkipToday={onToggleSkipToday}
-                        onMoveToTomorrow={onMoveToTomorrow}
-                        onRemoveFromToday={onRemoveFromToday}
-                      />
-                    ))}
+                  <ListDivider data-today-untimed-list="true">
+                    {resolvedUntimed.map((block, idx) => {
+                      const itemProps = untimedReorder.getItemProps(idx);
+                      const isDragging = itemProps['data-dragging'] === 'true';
+                      const dragHandle = canReorderUntimed ? (
+                        <button
+                          {...untimedReorder.getHandleProps(idx, block.entry.label)}
+                          className={`-ml-1 h-10 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-200 cursor-grab active:cursor-grabbing transition-opacity outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${
+                            isReorderingUntimed || isDragging
+                              ? 'flex opacity-100'
+                              : 'hidden sm:flex sm:opacity-0 sm:group-hover/row:opacity-100 sm:group-focus-within/row:opacity-100 focus-visible:opacity-100'
+                          }`}
+                        >
+                          <GripVertical className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      ) : null;
+                      return (
+                        <AgendaBlockRow
+                          key={block.entry.key}
+                          block={block}
+                          menuOpen={openMenuKey === block.entry.key}
+                          onToggleMenu={() =>
+                            setOpenMenuKey((prev) => (prev === block.entry.key ? null : block.entry.key))
+                          }
+                          onCloseMenu={() => setOpenMenuKey(null)}
+                          onToggle={onToggle}
+                          onOpenEntry={onOpenEntry}
+                          onToggleSkipToday={onToggleSkipToday}
+                          onMoveToTomorrow={onMoveToTomorrow}
+                          onRemoveFromToday={onRemoveFromToday}
+                          itemProps={itemProps}
+                          dragHandle={dragHandle}
+                          isDragging={isDragging}
+                        />
+                      );
+                    })}
                   </ListDivider>
                 </div>
               )}

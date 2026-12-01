@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Pencil, Trash2, X } from 'lucide-react';
+import { ArrowUpDown, Check, GripVertical, Pencil, Trash2, X } from 'lucide-react';
 import { LifeOSState, DayKey, EffortLevel, TaskRecurring, ViewType } from '../types';
 import {
   DAYS,
@@ -23,6 +23,13 @@ import { agendaWeek, editedWeeklyBlockTime, isCurrentWeek, parseLocalDateISO, sh
 import { isModuleEnabled } from '../lib/moduleVisibility';
 import { focusTargetElement } from '../lib/navigationFocus';
 import { agendaTaskFocusId, datedTaskDestination } from '../lib/datedAgendaTasks';
+import { usePointerVerticalReorder } from '../hooks/usePointerVerticalReorder';
+import {
+  reorderAgendaRoutinesSubset,
+  reorderUntimedDayEntries,
+  sortUntimedWithSortOrder,
+  type UntimedOrderRef,
+} from '../lib/reorderFlows';
 
 interface AgendaViewProps {
   state: LifeOSState;
@@ -49,6 +56,117 @@ const recurrenceHint = (freq: TaskRecurring['freq'], days: DayKey[] = []) => {
   if (freq === 'daily') return 'Sin días fijos, aparece todos los días.';
   return `Sin días fijos, puede aparecer cada día hasta ${freq === 'weekly' ? 'un completado' : 'tres completados'} en la semana.`;
 };
+
+interface AgendaReorderableListProps<T> {
+  items: readonly T[];
+  itemIds: readonly string[];
+  getLabel: (item: T) => string;
+  onReorder: (fromIndex: number, toIndex: number) => void;
+  compact?: boolean;
+  dataAttr?: string;
+  header?: React.ReactNode;
+  headerClassName?: string;
+  renderRow: (
+    item: T,
+    helpers: {
+      itemProps: ReturnType<ReturnType<typeof usePointerVerticalReorder>['getItemProps']>;
+      handle: React.ReactNode;
+      isDragging: boolean;
+    }
+  ) => React.ReactNode;
+}
+
+function AgendaReorderableList<T>({
+  items,
+  itemIds,
+  getLabel,
+  onReorder,
+  compact = false,
+  dataAttr,
+  header,
+  headerClassName,
+  renderRow,
+}: AgendaReorderableListProps<T>) {
+  const canReorder = items.length >= 2;
+  const [isMobileReordering, setIsMobileReordering] = useState(false);
+  const reorder = usePointerVerticalReorder({
+    itemIds,
+    disabled: !canReorder,
+    onReorder,
+  });
+
+  useEffect(() => {
+    if (!canReorder && isMobileReordering) {
+      setIsMobileReordering(false);
+    }
+  }, [canReorder, isMobileReordering]);
+
+  useEffect(() => {
+    if (!isMobileReordering) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !reorder.isDragging) {
+        setIsMobileReordering(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isMobileReordering, reorder.isDragging]);
+
+  return (
+    <>
+      {header && (
+        <div className={`flex items-center justify-between gap-2 ${headerClassName || ''}`}>
+          <div className="flex min-w-0 items-center gap-2">{header}</div>
+          {canReorder && (
+            <button
+              type="button"
+              onClick={() => setIsMobileReordering((prev) => !prev)}
+              data-agenda-reorder-toggle="true"
+              aria-pressed={isMobileReordering}
+              aria-label={isMobileReordering ? 'Terminar de reordenar' : 'Reordenar'}
+              title={isMobileReordering ? 'Terminar de reordenar' : 'Reordenar'}
+              className={`sm:hidden inline-flex shrink-0 items-center justify-center rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${
+                isMobileReordering
+                  ? 'gap-1 px-2 py-1 border-[#4F46E5] bg-[#4F46E5]/10 text-[#4F46E5] dark:text-[#818CF8]'
+                  : 'h-7 w-7 border-slate-200/80 text-slate-600 dark:border-white/[0.08] dark:text-slate-300'
+              }`}
+            >
+              {isMobileReordering ? (
+                <>
+                  <Check className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+                  <span>Listo</span>
+                </>
+              ) : (
+                <ArrowUpDown className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              )}
+            </button>
+          )}
+        </div>
+      )}
+      <ListDivider {...(dataAttr ? { [dataAttr]: 'true' } : {})}>
+        {items.map((item, idx) => {
+          const itemProps = reorder.getItemProps(idx);
+          const isDragging = itemProps['data-dragging'] === 'true';
+          const visibilityClass =
+            isMobileReordering || isDragging
+              ? 'flex opacity-100'
+              : 'hidden sm:flex sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus-visible:opacity-100';
+          const handle = canReorder ? (
+            <button
+              {...reorder.getHandleProps(idx, getLabel(item))}
+              className={`${
+                compact ? '-ml-1 h-7 w-7' : '-ml-1 h-10 w-8'
+              } shrink-0 items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-200 cursor-grab active:cursor-grabbing transition-opacity outline-none focus:outline-none focus:ring-0 focus-visible:ring-2 focus-visible:ring-indigo-400/70 ${visibilityClass}`}
+            >
+              <GripVertical className={compact ? 'h-3.5 w-3.5' : 'h-4 w-4'} aria-hidden="true" />
+            </button>
+          ) : null;
+          return renderRow(item, { itemProps, handle, isDragging });
+        })}
+      </ListDivider>
+    </>
+  );
+}
 
 export const AgendaView: React.FC<AgendaViewProps> = ({
   state,
@@ -472,16 +590,106 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
   );
 
   const getDayEntries = (item: typeof days[number]) => {
+    const extraSortOrder = new Map<string, number>();
+    for (const extra of state.todayExtras || []) {
+      if (typeof extra.sortOrder === 'number' && Number.isFinite(extra.sortOrder)) {
+        extraSortOrder.set(extra.id, extra.sortOrder);
+      }
+    }
+    const eventSortOrder = new Map<string, number>();
+    for (const ev of state.calendarEvents || []) {
+      if (typeof ev.sortOrder === 'number' && Number.isFinite(ev.sortOrder)) {
+        eventSortOrder.set(ev.id, ev.sortOrder);
+      }
+    }
+    const projectTaskSortOrder = new Map<string, number>();
+    for (const project of state.projects || []) {
+      for (const task of project.tasks || []) {
+        if (typeof task.sortOrder === 'number' && Number.isFinite(task.sortOrder)) {
+          projectTaskSortOrder.set(task.id, task.sortOrder);
+        }
+      }
+    }
+
     const entries = [
-      ...item.blocks.map((block) => ({ key: `block-${block.id}`, id: block.id, label: block.activity, time: block.time, kind: 'block' as const, block })),
-      ...item.routines.map((routine) => ({ key: `routine-${routine.id}`, id: routine.id, label: routine.name, time: routine.time, kind: 'routine' as const, routine })),
-      ...item.events.map((event) => ({ key: `event-${event.id}`, id: event.id, label: event.name, time: event.time, kind: 'event' as const, event })),
-      ...item.tasks.map((task) => ({ key: `task-${task.key}`, id: task.id, label: task.name, time: task.time, kind: 'task' as const, task })),
+      ...item.blocks.map((block) => ({
+        key: `block-${block.id}`,
+        id: block.id,
+        label: block.activity,
+        time: block.time,
+        sortOrder: block.sortOrder,
+        kind: 'block' as const,
+        block,
+      })),
+      ...item.routines.map((routine) => ({
+        key: `routine-${routine.id}`,
+        id: routine.id,
+        label: routine.name,
+        time: routine.time,
+        sortOrder: routine.sortOrder,
+        kind: 'routine' as const,
+        routine,
+      })),
+      ...item.events.map((event) => ({
+        key: `event-${event.id}`,
+        id: event.id,
+        label: event.name,
+        time: event.time,
+        sortOrder: eventSortOrder.get(event.id),
+        kind: 'event' as const,
+        event,
+      })),
+      ...item.tasks.map((task) => ({
+        key: `task-${task.key}`,
+        id: task.id,
+        label: task.name,
+        time: task.time,
+        sortOrder: task.source === 'extra' ? extraSortOrder.get(task.id) : projectTaskSortOrder.get(task.id),
+        kind: 'task' as const,
+        task,
+      })),
     ];
     const timed = entries.filter((entry) => entry.time).sort((a, b) => (a.time || '').localeCompare(b.time || ''));
-    const untimedScheduled = entries.filter((entry) => !entry.time && entry.kind !== 'routine');
-    const untimedRoutines = entries.filter((entry) => !entry.time && entry.kind === 'routine');
+    const untimedScheduled = sortUntimedWithSortOrder(
+      entries.filter((entry) => !entry.time && entry.kind !== 'routine'),
+      (entry) => entry.sortOrder
+    );
+    const untimedRoutines = sortUntimedWithSortOrder(
+      entries.filter((entry) => !entry.time && entry.kind === 'routine'),
+      (entry) => entry.sortOrder
+    );
     return { entries, timed, untimedScheduled, untimedRoutines };
+  };
+
+  const handleReorderUntimedDay = (
+    dateIso: string,
+    untimedEntries: ReturnType<typeof getDayEntries>['untimedScheduled'],
+    fromIndex: number,
+    toIndex: number
+  ) => {
+    const refs: UntimedOrderRef[] = untimedEntries.map((entry) => {
+      if (entry.kind === 'block') return { kind: 'block', id: entry.id };
+      if (entry.kind === 'event') return { kind: 'event', id: entry.id };
+      if (entry.kind === 'task') {
+        return entry.task.source === 'extra'
+          ? { kind: 'extra', id: entry.id }
+          : { kind: 'project_task', id: entry.id, projectId: entry.task.projectId };
+      }
+      return { kind: 'other', id: entry.id };
+    });
+    onUpdateState((draft) => {
+      reorderUntimedDayEntries(draft, dateIso, refs, fromIndex, toIndex);
+    });
+  };
+
+  const handleReorderRoutinesSubset = (
+    visibleRoutineIds: string[],
+    fromIndex: number,
+    toIndex: number
+  ) => {
+    onUpdateState((draft) => {
+      reorderAgendaRoutinesSubset(draft, visibleRoutineIds, fromIndex, toIndex);
+    });
   };
 
   const renderEntryChip = (entry: ReturnType<typeof getDayEntries>['entries'][number]) => {
@@ -523,22 +731,36 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     return null;
   };
 
-  const renderEntry = (entry: ReturnType<typeof getDayEntries>['entries'][number], item: typeof days[number], compact = false) => {
+  const renderEntry = (
+    entry: ReturnType<typeof getDayEntries>['entries'][number],
+    item: typeof days[number],
+    compact = false,
+    reorderHelpers?: {
+      itemProps: ReturnType<ReturnType<typeof usePointerVerticalReorder>['getItemProps']>;
+      handle: React.ReactNode;
+      isDragging: boolean;
+    }
+  ) => {
     const canEditEvent = entry.kind === 'event' && calendarEnabled && state.calendarEvents.some((event) => event.id === entry.id && !event.recurring);
     const completed = entry.kind === 'task' ? entry.task.done : item.date === todayIso && entry.kind !== 'event' && Boolean(state.taskLog?.[todayIso]?.[entry.id]);
     const domId = entry.kind === 'task' ? agendaTaskFocusId(entry.task, item.date) : entry.kind === 'event' ? `agenda-event-${entry.id}` : `agenda-${entry.key}`;
     const chip = renderEntryChip(entry);
+    const dragHighlightClass = reorderHelpers?.isDragging
+      ? 'rounded-xl bg-white dark:bg-[#0D111A] ring-2 ring-[#4F46E5]/70 shadow-xl z-20'
+      : 'hover:bg-slate-50/70 dark:hover:bg-white/[0.02]';
 
     if (compact) {
       return (
         <div
           key={entry.key}
           id={domId}
+          {...(reorderHelpers?.itemProps || {})}
           data-agenda-grid-entry="true"
-          className="group flex min-w-0 flex-col gap-1 px-2.5 py-2 transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.02]"
+          className={`group flex min-w-0 flex-col gap-1 px-2.5 py-2 transition-colors ${dragHighlightClass}`}
         >
           <div className="flex min-w-0 items-center justify-between gap-1">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              {reorderHelpers?.handle}
               {item.date === todayIso && (entry.kind === 'block' || entry.kind === 'routine') && (
                 <div className="-my-1.5">
                   {todayCompletionButton(entry.id, entry.label, completed)}
@@ -662,8 +884,10 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
       <div
         key={entry.key}
         id={domId}
-        className="group flex min-w-0 items-center gap-2.5 px-3 py-2.5 transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.02] sm:px-4"
+        {...(reorderHelpers?.itemProps || {})}
+        className={`group flex min-w-0 items-center gap-2.5 px-3 py-2.5 transition-colors sm:px-4 ${dragHighlightClass}`}
       >
+        {reorderHelpers?.handle}
         {entry.time && (
           <span className="shrink-0 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[12px] font-semibold tabular-nums text-[#4F46E5] dark:bg-indigo-500/15 dark:text-[#818CF8]">
             {entry.time}
@@ -912,22 +1136,46 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
               )}
               {untimedScheduled.length > 0 && (
                 <div className="py-1">
-                  <div className="px-2.5 pb-1 pt-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                    Sin horario
-                  </div>
-                  <ListDivider>
-                    {untimedScheduled.map((entry) => renderEntry(entry, item, isGrid))}
-                  </ListDivider>
+                  <AgendaReorderableList
+                    items={untimedScheduled}
+                    itemIds={untimedScheduled.map((entry) => entry.key)}
+                    getLabel={(entry) => entry.label}
+                    compact={isGrid}
+                    dataAttr="data-agenda-untimed-list"
+                    headerClassName="px-2.5 pb-1 pt-1"
+                    header={
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                        Sin horario
+                      </span>
+                    }
+                    onReorder={(fromIdx, toIdx) => handleReorderUntimedDay(item.date, untimedScheduled, fromIdx, toIdx)}
+                    renderRow={(entry, helpers) => renderEntry(entry, item, isGrid, helpers)}
+                  />
                 </div>
               )}
               {untimedRoutines.length > 0 && (
                 <div className="py-1">
-                  <div className="px-2.5 pb-1 pt-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                    Rutinas · {untimedRoutines.length}
-                  </div>
-                  <ListDivider>
-                    {untimedRoutines.map((entry) => renderEntry(entry, item, isGrid))}
-                  </ListDivider>
+                  <AgendaReorderableList
+                    items={untimedRoutines}
+                    itemIds={untimedRoutines.map((entry) => entry.key)}
+                    getLabel={(entry) => entry.label}
+                    compact={isGrid}
+                    dataAttr="data-agenda-routines-day-list"
+                    headerClassName="px-2.5 pb-1 pt-1"
+                    header={
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                        Rutinas · {untimedRoutines.length}
+                      </span>
+                    }
+                    onReorder={(fromIdx, toIdx) =>
+                      handleReorderRoutinesSubset(
+                        untimedRoutines.map((entry) => entry.id),
+                        fromIdx,
+                        toIdx
+                      )
+                    }
+                    renderRow={(entry, helpers) => renderEntry(entry, item, isGrid, helpers)}
+                  />
                 </div>
               )}
             </>
@@ -1021,29 +1269,51 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
 
             {untimedScheduled.length > 0 && (
               <div className="py-2">
-                <div className="flex items-center gap-2 px-4 py-2 sm:px-5">
-                  <AppIcon name="calendar" className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500" />
-                  <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                    Sin horario · {untimedScheduled.length}
-                  </h3>
-                </div>
-                <ListDivider>
-                  {untimedScheduled.map((entry) => renderEntry(entry, item))}
-                </ListDivider>
+                <AgendaReorderableList
+                  items={untimedScheduled}
+                  itemIds={untimedScheduled.map((entry) => entry.key)}
+                  getLabel={(entry) => entry.label}
+                  dataAttr="data-agenda-untimed-list"
+                  headerClassName="px-4 py-2 sm:px-5"
+                  header={
+                    <>
+                      <AppIcon name="calendar" className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500" />
+                      <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                        Sin horario · {untimedScheduled.length}
+                      </h3>
+                    </>
+                  }
+                  onReorder={(fromIdx, toIdx) => handleReorderUntimedDay(item.date, untimedScheduled, fromIdx, toIdx)}
+                  renderRow={(entry, helpers) => renderEntry(entry, item, false, helpers)}
+                />
               </div>
             )}
 
             {untimedRoutines.length > 0 ? (
               <div className="py-2">
-                <div className="flex items-center gap-2 px-4 py-2 sm:px-5">
-                  <AppIcon name="repeat" className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500" />
-                  <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                    Rutinas del día · {untimedRoutines.length}
-                  </h3>
-                </div>
-                <ListDivider>
-                  {untimedRoutines.map((entry) => renderEntry(entry, item))}
-                </ListDivider>
+                <AgendaReorderableList
+                  items={untimedRoutines}
+                  itemIds={untimedRoutines.map((entry) => entry.key)}
+                  getLabel={(entry) => entry.label}
+                  dataAttr="data-agenda-routines-day-list"
+                  headerClassName="px-4 py-2 sm:px-5"
+                  header={
+                    <>
+                      <AppIcon name="repeat" className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500" />
+                      <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                        Rutinas del día · {untimedRoutines.length}
+                      </h3>
+                    </>
+                  }
+                  onReorder={(fromIdx, toIdx) =>
+                    handleReorderRoutinesSubset(
+                      untimedRoutines.map((entry) => entry.id),
+                      fromIdx,
+                      toIdx
+                    )
+                  }
+                  renderRow={(entry, helpers) => renderEntry(entry, item, false, helpers)}
+                />
               </div>
             ) : (
               <div className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs text-[var(--text-soft)] sm:px-5">
@@ -1847,21 +2117,44 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                       if (items.length === 0) return null;
                       return (
                         <div key={freq} className="py-2">
-                          <div className="flex items-center justify-between px-4 py-1.5 sm:px-5">
-                            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                              {FREQ_LABELS[freq]}
-                            </h3>
-                            <span className="text-xs font-medium tabular-nums text-slate-500 dark:text-slate-400">
-                              {items.length}
-                            </span>
-                          </div>
-                          <ListDivider>
-                            {items.map((t) => {
+                          <AgendaReorderableList<TaskRecurring>
+                            items={items}
+                            itemIds={items.map((t) => t.id)}
+                            getLabel={(t) => t.name}
+                            dataAttr="data-agenda-routine-group"
+                            headerClassName="px-4 py-1.5 sm:px-5"
+                            header={
+                              <>
+                                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                  {FREQ_LABELS[freq]}
+                                </h3>
+                                <span className="text-xs font-medium tabular-nums text-slate-500 dark:text-slate-400">
+                                  {items.length}
+                                </span>
+                              </>
+                            }
+                            onReorder={(fromIdx, toIdx) =>
+                              handleReorderRoutinesSubset(
+                                items.map((t) => t.id),
+                                fromIdx,
+                                toIdx
+                              )
+                            }
+                            renderRow={(t, helpers) => {
                               const completedToday = Boolean(state.taskLog?.[todayIso]?.[t.id]);
                               const scheduledToday = routineScheduledFor(state, t, todayIso);
                               return (
-                                <div key={t.id} className="flex min-w-0 items-center justify-between gap-2.5 px-4 py-2.5 text-sm text-[var(--text)] transition-colors hover:bg-slate-50/70 dark:hover:bg-white/[0.02] sm:px-5">
+                                <div
+                                  key={t.id}
+                                  {...helpers.itemProps}
+                                  className={`group flex min-w-0 items-center justify-between gap-2.5 px-4 py-2.5 text-sm text-[var(--text)] transition-colors sm:px-5 ${
+                                    helpers.isDragging
+                                      ? 'rounded-xl bg-white dark:bg-[#0D111A] ring-2 ring-[#4F46E5]/70 shadow-xl z-20'
+                                      : 'hover:bg-slate-50/70 dark:hover:bg-white/[0.02]'
+                                  }`}
+                                >
                                   <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                                    {helpers.handle}
                                     {scheduledToday || completedToday ? (
                                       todayCompletionButton(t.id, t.name, completedToday)
                                     ) : (
@@ -1908,8 +2201,8 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                   </div>
                                 </div>
                               );
-                            })}
-                          </ListDivider>
+                            }}
+                          />
                         </div>
                       );
                     })}

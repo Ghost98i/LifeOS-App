@@ -1,5 +1,6 @@
 import { LifeOSState, Subject, StudyActiveSession, Exam, StudySessionPhase, StudyTopic } from '../types';
 import { uid, todayISO, daysBetween } from './storage';
+import { arrayMove, reorderSubsetInPlace } from './reorderFlows';
 
 /**
  * Formatea minutos de estudio en una duración legible en español (ej. "4 h 36 min", "45 min", "1 h").
@@ -791,6 +792,56 @@ export function deleteSubjectTopic(
   subject.topics = subject.topics.filter((t) => t.id !== topicId);
   subject.updatedAt = now;
   return { success: true, removed };
+}
+
+export function reorderStudySubjects(
+  draft: LifeOSState,
+  visibleSubjectIds: readonly string[],
+  fromIndex: number,
+  toIndex: number,
+  now = Date.now()
+): { success: boolean } {
+  if (!draft.study?.subjects || draft.study.subjects.length <= 1) return { success: false };
+  const next = reorderSubsetInPlace(draft.study.subjects, visibleSubjectIds, fromIndex, toIndex);
+  if (!next) return { success: false };
+  draft.study.subjects = next.map((subject, idx) => ({
+    ...subject,
+    sortOrder: idx,
+    updatedAt: now,
+  }));
+  return { success: true };
+}
+
+export function reorderSubjectTopics(
+  draft: LifeOSState,
+  subjectId: string,
+  fromIndex: number,
+  toIndex: number,
+  now = Date.now()
+): { success: boolean } {
+  const subject = (draft.study?.subjects || []).find((s) => s.id === subjectId);
+  if (!subject?.topics || subject.topics.length <= 1) return { success: false };
+  const next = arrayMove(subject.topics, fromIndex, toIndex);
+  if (!next) return { success: false };
+  subject.topics = next;
+  subject.updatedAt = now;
+  return { success: true };
+}
+
+export function reorderExamTopics(
+  draft: LifeOSState,
+  examId: string,
+  fromIndex: number,
+  toIndex: number,
+  now = Date.now()
+): { success: boolean } {
+  const exam = (draft.study?.exams || []).find((e) => e.id === examId);
+  if (!exam?.topics || exam.topics.length <= 1) return { success: false };
+  const next = arrayMove(exam.topics, fromIndex, toIndex);
+  if (!next) return { success: false };
+  exam.topics = next;
+  exam.updatedAt = now;
+  return { success: true };
 }
 
 export function addExamTopic(

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, GripVertical, SlidersHorizontal } from 'lucide-react';
-import type { ExerciseEquipment, GymActiveTimer, GymSession, GymSet, MuscleGroup } from '../types';
+import type { CustomGymBar, ExerciseEquipment, GymActiveTimer, GymSession, GymSet, MuscleGroup } from '../types';
 import { EXERCISE_EQUIPMENT_OPTIONS, inferExerciseEquipment, inferMuscleGroup } from '../lib/gymMigration';
 import {
   areAllSessionSetsCompleted,
@@ -17,10 +17,11 @@ import { usePointerVerticalReorder } from '../hooks/usePointerVerticalReorder';
 import type { WakeLockStatus } from '../lib/wakeLock';
 import { AppIcon } from './AppIcon';
 import { CompletionCheck } from './ui/CompletionCheck';
-import { playTimerCountdownTone } from '../lib/audio';
+import { GymBarSelector } from './GymBarSelector';
 import {
+  evaluateRestTimerAlerts,
   getRestTimerSnapshot,
-  triggerRestTimerCompletionAlert,
+  markRestCycleCompleted,
 } from '../lib/gymRestTimer';
 import { GymExerciseArtwork } from './visual/GymExerciseArtwork';
 
@@ -47,6 +48,9 @@ export interface ActiveWorkoutViewProps {
   previousSessionBest?: string | null;
   previousGhostSets?: Array<{ weight: number; reps: number; type?: 'normal' | 'warmup' }> | null;
   availablePlates?: readonly number[];
+  customBars?: readonly CustomGymBar[];
+  onAddCustomBar?: (input: { weightKg: number; label: string }) => CustomGymBar | void;
+  onDeleteCustomBar?: (barId: string) => void;
   configuredRestSeconds?: number | null;
   wakeLockStatus?: WakeLockStatus;
   completionMotion?: { setKey: string; nonce: number } | null;
@@ -153,6 +157,9 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
   previousSessionBest,
   previousGhostSets,
   availablePlates,
+  customBars,
+  onAddCustomBar,
+  onDeleteCustomBar,
   configuredRestSeconds,
   wakeLockStatus,
   restTimer,
@@ -233,6 +240,11 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
     return calculatePlatesForWeight(Number(currentSet.weight) || 0, barWeight, availablePlates);
   }, [equipment, currentSet, barWeight, availablePlates]);
 
+  const activeCustomBar = useMemo(
+    () => (customBars || []).find((bar) => Math.abs(bar.weightKg - barWeight) < 0.001) ?? null,
+    [customBars, barWeight]
+  );
+
   const effectiveConfiguredRestSeconds = useMemo(() => {
     if (configuredRestSeconds !== undefined) return configuredRestSeconds;
     if (exercise?.restSecondsMode === 'disabled' || exercise?.timerEnabled === false) return null;
@@ -257,9 +269,23 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
 
   const lastChimeSecondRef = useRef<number | null>(null);
 
-  // Rest state determination
+  // Rest state determination — prioritize exerciseId so reordering never detaches rest UI
   const isTimerRunning = Boolean(activeTimer);
-  const restingExerciseIndex = activeTimer?.exerciseIndex ?? safeExerciseIndex;
+  const restingExerciseIndex = useMemo(() => {
+    if (!activeTimer) return safeExerciseIndex;
+    if (activeTimer.exerciseId) {
+      const byId = session.exercises.findIndex((item) => item.id === activeTimer.exerciseId);
+      if (byId >= 0) return byId;
+    }
+    if (
+      typeof activeTimer.exerciseIndex === 'number'
+      && activeTimer.exerciseIndex >= 0
+      && activeTimer.exerciseIndex < session.exercises.length
+    ) {
+      return activeTimer.exerciseIndex;
+    }
+    return safeExerciseIndex;
+  }, [activeTimer, session.exercises, safeExerciseIndex]);
   const restingExercise = session.exercises[restingExerciseIndex] ?? exercise;
 
   useEffect(() => {
@@ -269,30 +295,25 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
 
   useEffect(() => {
     if (!timerEndsAt) return;
+    // If the rest timer already expired while closed/backgrounded before this mount,
+    // mark the cycle completed silently so zero delayed 3-2-1 or completion chimes fire.
+    const wasAlreadyExpiredOnMount = Boolean(activeTimer && !isPaused && activeTimer.endsAt <= Date.now());
+    if (wasAlreadyExpiredOnMount && activeTimer) {
+      markRestCycleCompleted(activeTimer);
+    }
+
     const tick = () => {
       const now = Date.now();
       setNowMs(now);
 
-      const snap = getRestTimerSnapshot(activeTimer, now);
-      if (!snap || isPaused) return;
-
-      if (
-        !snap.isOvertime
-        && snap.remainingSeconds <= 3
-        && snap.remainingSeconds >= 1
-        && lastChimeSecondRef.current !== snap.remainingSeconds
-      ) {
-        lastChimeSecondRef.current = snap.remainingSeconds;
-        playTimerCountdownTone(snap.remainingSeconds);
-      }
-
-      if (snap.isOvertime && activeTimer) {
-        triggerRestTimerCompletionAlert(
-          activeTimer,
-          { exerciseName: restingExercise?.name, sessionName: sessionTitle },
-          now
-        );
-      }
+      const alertRes = evaluateRestTimerAlerts(activeTimer, {
+        nowMs: now,
+        lastChimeSecond: lastChimeSecondRef.current,
+        suppressedOnMount: wasAlreadyExpiredOnMount,
+        isVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+        context: { exerciseName: restingExercise?.name, sessionName: sessionTitle },
+      });
+      lastChimeSecondRef.current = alertRes.nextChimeSecond;
     };
 
     const interval = window.setInterval(tick, 250);
@@ -301,12 +322,15 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
     const handleWake = () => {
       if (document.visibilityState === 'visible') tick();
     };
+    const handleFocusOrShow = () => tick();
     document.addEventListener('visibilitychange', handleWake);
-    window.addEventListener('focus', handleWake);
+    window.addEventListener('focus', handleFocusOrShow);
+    window.addEventListener('pageshow', handleFocusOrShow);
     return () => {
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', handleWake);
-      window.removeEventListener('focus', handleWake);
+      window.removeEventListener('focus', handleFocusOrShow);
+      window.removeEventListener('pageshow', handleFocusOrShow);
     };
   }, [timerEndsAt, isPaused, activeTimer, restingExercise?.name, sessionTitle]);
 
@@ -895,21 +919,30 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Tira viva de discos debajo de Peso (kg) — solo ejercicios con barra */}
+                    {/* Tira viva de discos y acceso 1-toque a barra/discos — solo ejercicios con barra */}
                     {equipment === 'barra' && livePlateBreakdown && (
                       <button
                         type="button"
                         data-live-plate-strip="true"
                         onClick={() => onOpenCalculator(safeExerciseIndex, safeSetIndex, Number(currentSet.weight) || 40, barWeight)}
-                        aria-label={`Discos en barra: barra de ${barWeight} kg, ${formatPlateWeight(livePlateBreakdown.perSideKg)} kg por lado. Abrir calculadora de discos`}
-                        className={`c-live-plate-strip min-h-11 w-full flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--card-subtle)] px-3 py-2 text-left transition-colors hover:border-[#4F46E5]/55 hover:bg-[var(--surface-muted)] cursor-pointer ${CLEAN_FOCUS}`}
+                        aria-label={`Discos y barra: barra de ${formatPlateWeight(barWeight)} kg${activeCustomBar && activeCustomBar.label !== 'Personalizada' ? ` (${activeCustomBar.label})` : ''}, ${formatPlateWeight(livePlateBreakdown.perSideKg)} kg por lado. Tocar para cambiar barra o calcular discos`}
+                        className={`c-live-plate-strip min-h-11 w-full min-w-0 flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--card-subtle)] px-3 py-2 text-left transition-colors hover:border-[#4F46E5]/55 hover:bg-[var(--surface-muted)] cursor-pointer ${CLEAN_FOCUS}`}
                       >
-                        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
                           <span className="text-xs font-semibold tabular-nums text-[var(--text)] whitespace-nowrap">
-                            Barra {barWeight} kg
+                            Barra {formatPlateWeight(barWeight)} kg
                             <Middot />
                             {formatPlateWeight(livePlateBreakdown.perSideKg)} kg/lado
                           </span>
+                          {activeCustomBar && activeCustomBar.label !== 'Personalizada' && (
+                            <span
+                              title={activeCustomBar.label}
+                              data-live-custom-bar-badge="true"
+                              className="max-w-[120px] truncate rounded-md bg-indigo-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-[#4F46E5] dark:text-indigo-300"
+                            >
+                              {activeCustomBar.label}
+                            </span>
+                          )}
                           {livePlateBreakdown.plates.length > 0 ? (
                             <span className="inline-flex flex-wrap items-center gap-1" data-live-plate-chips="true">
                               {livePlateBreakdown.plates.map((plate) => (
@@ -933,7 +966,10 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                             </span>
                           )}
                         </div>
-                        <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--text-soft)]" aria-hidden="true" />
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-indigo-500/25 bg-indigo-500/10 px-2 py-1 text-[11px] font-bold text-[#4F46E5] dark:text-indigo-300">
+                          <SlidersHorizontal className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>Cambiar</span>
+                        </span>
                       </button>
                     )}
 
@@ -1372,11 +1408,15 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                     {EXERCISE_EQUIPMENT_OPTIONS.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
                   </select>
                   {equipment === 'barra' && (
-                    <select aria-label="Peso de la barra" value={barWeight} onChange={(event) => onUpdateBarWeight(safeExerciseIndex, Number(event.target.value))} className={`${controlClass} w-full`}>
-                      <option value={20}>Barra olímpica · 20 kg</option>
-                      <option value={15}>Barra técnica · 15 kg</option>
-                      <option value={10}>Barra W / EZ · 10 kg</option>
-                    </select>
+                    <GymBarSelector
+                      value={barWeight}
+                      customBars={customBars}
+                      onChange={(nextBar) => onUpdateBarWeight(safeExerciseIndex, nextBar)}
+                      onAddCustomBar={onAddCustomBar}
+                      onDeleteCustomBar={onDeleteCustomBar}
+                      ariaLabel="Peso de la barra"
+                      selectClassName={controlClass}
+                    />
                   )}
                   <div className="grid min-w-0 grid-cols-2 gap-2">
                     {equipment === 'barra' && currentSet && (
@@ -1440,10 +1480,31 @@ export const ActiveWorkoutView: React.FC<ActiveWorkoutViewProps> = ({
                     <select aria-label="Grupo muscular del nuevo ejercicio" value={newExerciseMuscle} onChange={(event) => setNewExerciseMuscle(event.target.value as MuscleGroup)} className={`${controlClass} w-full`}>
                       {['Pecho', 'Espalda', 'Piernas', 'Hombros', 'Brazos', 'Core', 'Cardio', 'Otros'].map((item) => <option key={item}>{item}</option>)}
                     </select>
-                    <select aria-label="Equipamiento del nuevo ejercicio" value={newExerciseEquipment} onChange={(event) => setNewExerciseEquipment(event.target.value as ExerciseEquipment)} className={`${controlClass} w-full`}>
+                    <select
+                      aria-label="Equipamiento del nuevo ejercicio"
+                      value={newExerciseEquipment}
+                      onChange={(event) => {
+                        const nextEq = event.target.value as ExerciseEquipment;
+                        setNewExerciseEquipment(nextEq);
+                        if (nextEq !== 'barra') setNewExerciseBar(0);
+                        else if (newExerciseBar === 0) setNewExerciseBar(20);
+                      }}
+                      className={`${controlClass} w-full`}
+                    >
                       {EXERCISE_EQUIPMENT_OPTIONS.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
                     </select>
                   </div>
+                  {newExerciseEquipment === 'barra' && (
+                    <GymBarSelector
+                      value={newExerciseBar}
+                      customBars={customBars}
+                      onChange={setNewExerciseBar}
+                      onAddCustomBar={onAddCustomBar}
+                      onDeleteCustomBar={onDeleteCustomBar}
+                      ariaLabel="Barra del nuevo ejercicio"
+                      selectClassName={controlClass}
+                    />
+                  )}
                   <div className="grid min-w-0 grid-cols-2 gap-2">
                     <label className="space-y-1 text-xs text-[var(--text-soft)]">Peso<input type="number" inputMode="decimal" min="0" step="0.25" value={newExerciseWeight} onChange={(event) => setNewExerciseWeight(Number(event.target.value) || 0)} className={`${controlClass} w-full`} /></label>
                     <label className="space-y-1 text-xs text-[var(--text-soft)]">Reps<input type="number" inputMode="numeric" min="1" value={newExerciseReps} onChange={(event) => setNewExerciseReps(Number(event.target.value) || 1)} className={`${controlClass} w-full`} /></label>

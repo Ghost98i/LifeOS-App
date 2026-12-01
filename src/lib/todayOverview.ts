@@ -132,6 +132,7 @@ export interface TodayAgendaEntry {
   completable: boolean;
   isFocus: boolean;
   priority: number;
+  sortOrder?: number;
   source: TodayAgendaEntrySource;
   sourceLabel: string;
   todayItem?: TodayItem;
@@ -183,12 +184,56 @@ export function getTodayAgendaEntries(
   const emittedJobFollowupIds = new Set<string>();
   const entries: TodayAgendaEntry[] = [];
 
+  const dayKey = dayKeyFromDate(new Date(`${dateIso}T12:00:00`));
+  const agendaSortOrderById = new Map<string, number>();
+  for (const block of state.agenda?.[dayKey] || []) {
+    if (typeof block.sortOrder === 'number' && Number.isFinite(block.sortOrder)) {
+      agendaSortOrderById.set(block.id, block.sortOrder);
+    }
+  }
+  const routineSortOrderById = new Map<string, number>();
+  for (const routine of state.tasksRecurring || []) {
+    if (typeof routine.sortOrder === 'number' && Number.isFinite(routine.sortOrder)) {
+      routineSortOrderById.set(routine.id, routine.sortOrder);
+    }
+  }
+  const extraSortOrderById = new Map<string, number>();
+  for (const extra of state.todayExtras || []) {
+    if (typeof extra.sortOrder === 'number' && Number.isFinite(extra.sortOrder)) {
+      extraSortOrderById.set(extra.id, extra.sortOrder);
+    }
+  }
+  const projectTaskSortOrderById = new Map<string, number>();
+  for (const project of state.projects || []) {
+    for (const task of project.tasks || []) {
+      if (typeof task.sortOrder === 'number' && Number.isFinite(task.sortOrder)) {
+        projectTaskSortOrderById.set(task.id, task.sortOrder);
+      }
+    }
+  }
+  const calendarSortOrderById = new Map<string, number>();
+  for (const ev of state.calendarEvents || []) {
+    if (typeof ev.sortOrder === 'number' && Number.isFinite(ev.sortOrder)) {
+      calendarSortOrderById.set(ev.id, ev.sortOrder);
+    }
+  }
+
   for (const item of todayItems(state, dateIso, dateIso === todayISO())) {
     if (item.source === 'trabajo') emittedJobFollowupIds.add(item.id);
     const { label, time } = splitAgendaText(item);
     const normalized = normalizeAgendaLabel(label);
     const focus = priorityByLabel.get(normalized);
     if (focus) matchedPriorityIds.add(focus.id);
+    const sortOrder =
+      item.source === 'extra'
+        ? extraSortOrderById.get(item.id)
+        : item.source === 'agenda'
+        ? agendaSortOrderById.get(item.id)
+        : item.source === 'rutina'
+        ? routineSortOrderById.get(item.id)
+        : item.source === 'proyecto'
+        ? projectTaskSortOrderById.get(item.id)
+        : undefined;
     entries.push({
       key: `${item.source}-${item.id}`,
       id: item.id,
@@ -199,6 +244,7 @@ export function getTodayAgendaEntries(
       completable: true,
       isFocus: Boolean(focus),
       priority: focus ? 10 - (focus.rank || 3) : item.priority,
+      ...(sortOrder !== undefined ? { sortOrder } : {}),
       source: item.source,
       sourceLabel: sourceLabel(item.source),
       todayItem: item,
@@ -209,6 +255,10 @@ export function getTodayAgendaEntries(
 
   for (const priority of priorities) {
     if (matchedPriorityIds.has(priority.id)) continue;
+    const prioritySortOrder =
+      typeof priority.sortOrder === 'number' && Number.isFinite(priority.sortOrder)
+        ? priority.sortOrder
+        : undefined;
     entries.push({
       key: `priority-${priority.id}`,
       id: priority.id,
@@ -219,6 +269,7 @@ export function getTodayAgendaEntries(
       completable: true,
       isFocus: true,
       priority: 10 - (priority.rank || 3),
+      ...(prioritySortOrder !== undefined ? { sortOrder: prioritySortOrder } : {}),
       source: 'priority',
       sourceLabel: 'Prioridad',
       priorityId: priority.id,
@@ -235,6 +286,7 @@ export function getTodayAgendaEntries(
       continue;
     }
     const isJobItem = item.type === 'job_deadline';
+    const calSortOrder = calendarSortOrderById.get(item.id);
     entries.push({
       key: isJobItem ? `trabajo-cal-${item.id}` : `calendar-${item.id}`,
       id: item.id,
@@ -245,6 +297,7 @@ export function getTodayAgendaEntries(
       completable: false,
       isFocus: false,
       priority: isJobItem || item.type === 'importante' || item.type === 'examen' ? 5 : 2,
+      ...(calSortOrder !== undefined ? { sortOrder: calSortOrder } : {}),
       source: isJobItem ? 'trabajo' : 'calendar',
       sourceLabel: isJobItem
         ? (item.isJobFollowup ? 'Trabajo · seguimiento' : 'Trabajo')
@@ -259,7 +312,6 @@ export function getTodayAgendaEntries(
   }
 
   if (isModuleEnabled(state, 'gimnasio')) {
-    const dayKey = dayKeyFromDate(new Date(`${dateIso}T12:00:00`));
     const scheduledTemplate = (state.gym?.routineTemplates || []).find((template) => template.days?.includes(dayKey));
     if (scheduledTemplate) {
       const gymStatus = todayGymStatus(state, dateIso);
@@ -286,6 +338,15 @@ export function getTodayAgendaEntries(
     // items last. Neither may decide a row's position, even for equal labels.
     if (a.time && b.time && a.time !== b.time) return a.time.localeCompare(b.time);
     if (a.time !== b.time) return a.time ? -1 : 1;
+    // Untimed items respect explicit user-defined custom sortOrder when present.
+    const aHasOrder = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder);
+    const bHasOrder = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder);
+    if (aHasOrder && bHasOrder && a.sortOrder !== b.sortOrder) {
+      return a.sortOrder! - b.sortOrder!;
+    }
+    if (aHasOrder !== bHasOrder) {
+      return aHasOrder ? -1 : 1;
+    }
     if (a.isFocus !== b.isFocus) return a.isFocus ? -1 : 1;
     return a.label.localeCompare(b.label, 'es') || a.key.localeCompare(b.key);
   });
